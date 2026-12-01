@@ -311,10 +311,8 @@ export interface RepoTab {
   /** When the last automatic fetch ended (milliseconds since the Unix epoch, 0: never). */
   autoFetchedAt: number;
   autoFetching: boolean;
-  /** The last automatic fetch failed (it never asks questions: fetch by hand to see why). */
-  autoFetchFailed: boolean;
-  /** Commits waiting to be pulled over the branches that have an upstream, as of the last fetch. */
-  incoming: number;
+  /** Why the last automatic fetch failed (it never asks questions), `null` when it worked. */
+  autoFetchError: string | null;
   /** The author the graph is focused on (`personKey` of the name), `null` for everyone. */
   focusAuthor: string | null;
   /** When the pull requests were last asked for (milliseconds since the Unix epoch). */
@@ -2012,8 +2010,7 @@ export function createWorkspace(
         worktrees: [],
         autoFetchedAt: 0,
         autoFetching: false,
-        autoFetchFailed: false,
-        incoming: 0,
+        autoFetchError: null,
         focusAuthor: null,
         prLoadedAt: 0,
         activity: [],
@@ -2204,12 +2201,11 @@ export function createWorkspace(
     tab.autoFetching = true;
     try {
       const result = await backend.autoFetch(tab.id);
-      tab.incoming = result.behindTotal;
-      tab.autoFetchFailed = false;
+      tab.autoFetchError = null;
       if (result.updates.length > 0) void refreshGraph(tab);
       return result;
-    } catch {
-      tab.autoFetchFailed = true;
+    } catch (error) {
+      tab.autoFetchError = message(error);
       return null;
     } finally {
       tab.autoFetching = false;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, CircleAlert, Plus, X } from "@lucide/vue";
+import { CircleAlert, Plus, X } from "@lucide/vue";
 import { nextTick, ref } from "vue";
 import type { TabEntry } from "@/composables/useWorkspace";
 import { landingIndex } from "@/lib/tabOrder";
@@ -119,17 +119,13 @@ async function onKeydown(id: string, index: number, event: KeyboardEvent) {
         <span class="truncate" :class="{ italic: 'blank' in entry }">{{ entry.name }}</span>
         <template v-if="!('blank' in entry)">
           <span
-            v-if="entry.incoming > 0"
-            class="bg-primary/15 text-primary flex shrink-0 items-center rounded px-1 text-[10px] leading-4 font-semibold"
-            :title="`${entry.incoming} commit${entry.incoming === 1 ? '' : 's'} to pull from the remotes`"
+            v-if="entry.autoFetchError !== null"
+            class="text-muted-foreground shrink-0"
+            :title="`The last automatic fetch failed:\n${entry.autoFetchError}`"
           >
-            <ArrowDown class="size-2.5" />{{ entry.incoming }}
+            <CircleAlert class="size-3.5" aria-hidden="true" />
+            <span class="sr-only">The last automatic fetch failed</span>
           </span>
-          <CircleAlert
-            v-if="entry.autoFetchFailed"
-            class="text-muted-foreground size-3.5 shrink-0"
-            title="The last automatic fetch failed. Fetch by hand to see why."
-          />
         </template>
         <span
           role="button"

@@ -844,7 +844,6 @@ fn auto_fetch_tells_which_tracked_branch_received_commits() {
 
     let nothing = auto_fetch(&ctx(&tmp, &stores)).unwrap();
     assert!(nothing.updates.is_empty());
-    assert_eq!(nothing.behind_total, 0);
 
     let bob = colleague(&remote);
     commit_file(bob.path(), "b.txt", "2\n", "Bob one");
@@ -852,7 +851,6 @@ fn auto_fetch_tells_which_tracked_branch_received_commits() {
     git(bob.path(), &["push", "-q", "origin", "main"]);
 
     let found = auto_fetch(&ctx(&tmp, &stores)).unwrap();
-    assert_eq!(found.behind_total, 2);
     assert_eq!(found.updates.len(), 1);
     assert_eq!(found.updates[0].branch, "main");
     assert_eq!(found.updates[0].upstream, "origin/main");
@@ -860,7 +858,6 @@ fn auto_fetch_tells_which_tracked_branch_received_commits() {
 
     // Nothing new since: the commits still wait, but they are not news.
     let again = auto_fetch(&ctx(&tmp, &stores)).unwrap();
-    assert_eq!(again.behind_total, 2);
     assert!(again.updates.is_empty());
 }
 
@@ -870,7 +867,6 @@ fn auto_fetch_leaves_a_repository_without_remote_alone() {
     let tmp = repo_with(&[("a.txt", "one\n")]);
     let stores = RepoStores::default();
     let result = auto_fetch(&ctx(&tmp, &stores)).unwrap();
-    assert_eq!(result.behind_total, 0);
     assert!(result.updates.is_empty());
 }
 
