@@ -19,6 +19,15 @@ describe("addCoAuthor", () => {
     expect(addCoAuthor(once, eve)).toBe(`${once}\n${coAuthorLine(eve)}`);
   });
 
+  it("does not take a sentence with a colon for a trailer", () => {
+    expect(addCoAuthor("Fix the parser.\nNote: see the issue", sam)).toBe(
+      `Fix the parser.\nNote: see the issue\n\n${coAuthorLine(sam)}`,
+    );
+    expect(addCoAuthor("Text\n\nSigned-off-by: Eve <eve@example.com>", sam)).toBe(
+      `Text\n\nSigned-off-by: Eve <eve@example.com>\n${coAuthorLine(sam)}`,
+    );
+  });
+
   it("does not credit the same person twice", () => {
     const once = addCoAuthor("", sam);
     expect(addCoAuthor(once, sam)).toBe(once);

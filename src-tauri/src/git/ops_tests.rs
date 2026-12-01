@@ -786,3 +786,21 @@ fn content_search_finds_the_commits_that_add_or_remove_a_text() {
             .is_empty()
     );
 }
+
+#[test]
+fn difftool_finds_the_parent_or_the_empty_tree_and_the_configured_tool() {
+    use super::difftool::{EMPTY_TREE, diff_tool_configured, parent_or_empty_tree};
+    let tmp = repo_with(&[("a.txt", "one\n")]);
+    let dir = tmp.path();
+    let root = text_out(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    write(dir, "a.txt", "two\n");
+    git(dir, &["commit", "-qam", "Second"]);
+    let second = text_out(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+
+    assert_eq!(parent_or_empty_tree(&ctx, &second), root);
+    assert_eq!(parent_or_empty_tree(&ctx, &root), EMPTY_TREE);
+    git(dir, &["config", "diff.tool", "fake-tool"]);
+    assert!(diff_tool_configured(&ctx));
+}

@@ -364,8 +364,11 @@ pub async fn search_content(
     limit: usize,
     registry: State<'_, RepoRegistry>,
 ) -> Result<SearchResult, GitError> {
+    // Read more than asked: commits of hidden branches are dropped below, and must not take the
+    // place of visible ones.
+    const SCAN: usize = 20_000;
     let ids = with_ctx(&registry, &repo_id, |ctx| {
-        git::commits_changing(ctx, &text, regex, limit)
+        git::commits_changing(ctx, &text, regex, SCAN.max(limit))
     })?;
     let (_, graph) = registry.graph(&repo_id, None).map_err(GitError::other)?;
     // Commits only reachable from hidden branches are not in the graph: they are left out.
@@ -374,10 +377,9 @@ pub async fn search_content(
         .flatten()
         .collect();
     rows.sort_unstable();
-    Ok(SearchResult {
-        total: rows.len(),
-        rows,
-    })
+    let total = rows.len();
+    rows.truncate(limit);
+    Ok(SearchResult { total, rows })
 }
 
 /// Rows of the given commit ids in the current graph (`null` for commits it does not contain).
@@ -1081,52 +1083,128 @@ pub async fn open_in_editor(
     })
 }
 
-/// Shows a change in the diff tool of the user's git configuration (`git difftool`): the commit
-/// `id` against its parent, `id` against `base`, or the working tree (`staged`: the index). With
-/// a `terminal`, the tool runs in that terminal (for tools that print, like difftastic); without,
+/// What the external diff tool is asked to show.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DifftoolTarget {
+    /// A commit; `None` for the working tree.
+    id: Option<String>,
+    /// The commit `id` is compared with; `None` for its parent.
+    base: Option<String>,
+    /// `id` is compared with the working tree.
+    worktree: bool,
+    /// Without `id`: the index against HEAD rather than the working tree against the index.
+    staged: bool,
+    path: Option<String>,
+    /// The previous name of a renamed file.
+    old_path: Option<String>,
+}
+
+/// Shows a change in the diff tool of the user's git configuration (`git difftool`). With a
+/// `terminal`, the tool runs in that terminal (for tools that print, like difftastic); without,
 /// it is started on its own, which suits the ones with a window.
 #[tauri::command]
 pub async fn open_difftool(
     repo_id: String,
-    base: Option<String>,
-    id: Option<String>,
-    staged: bool,
-    path: Option<String>,
+    target: DifftoolTarget,
     terminal: Option<String>,
     registry: State<'_, RepoRegistry>,
 ) -> Result<(), GitError> {
+    use crate::external::{DiffSides, difftool_args};
     let os = crate::platform::Os::current();
-    let args =
-        crate::external::difftool_args(base.as_deref(), id.as_deref(), staged, path.as_deref())
-            .map_err(GitError::other)?;
-    with_ctx(&registry, &repo_id, |ctx| match terminal.as_deref() {
-        Some(terminal) => {
-            let quote = |arg: &String| match os {
-                crate::platform::Os::Windows => format!("\"{arg}\""),
-                _ => crate::platform::sh_quote(arg),
-            };
-            let line = format!(
-                "git {}",
-                args.iter().map(quote).collect::<Vec<_>>().join(" ")
-            );
-            let launch = crate::platform::run_in_terminal(os, terminal, ctx.workdir, &line)
-                .map_err(GitError::other)?;
-            crate::platform::launch(&launch).map_err(GitError::other)
-        }
-        None => {
-            let mut child = std::process::Command::new("git")
-                .args(&args)
-                .current_dir(ctx.workdir)
-                .env("PATH", git::tool_path())
-                .spawn()
-                .map_err(|error| GitError::other(format!("could not start git: {error}")))?;
-            // Wait for the tool in the background so that it does not stay a zombie.
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            Ok(())
+    with_ctx(&registry, &repo_id, |ctx| {
+        let base = match (&target.id, &target.base, target.worktree) {
+            (Some(id), None, false) => Some(git::parent_or_empty_tree(ctx, id)),
+            (_, base, _) => base.clone(),
+        };
+        let sides = match (target.id.as_deref(), base.as_deref()) {
+            (Some(id), _) if target.worktree => DiffSides::CommitToWorktree(id),
+            (Some(id), Some(base)) => DiffSides::Commits { base, id },
+            _ => DiffSides::Worktree {
+                staged: target.staged,
+            },
+        };
+        let paths: Vec<&str> = [target.old_path.as_deref(), target.path.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let args = difftool_args(sides, &paths).map_err(GitError::other)?;
+        match terminal.as_deref() {
+            Some(terminal) => run_difftool_in_terminal(os, terminal, ctx.workdir, &args),
+            None => run_difftool_alone(ctx, &args),
         }
     })
+}
+
+fn run_difftool_in_terminal(
+    os: crate::platform::Os,
+    terminal: &str,
+    workdir: &std::path::Path,
+    args: &[String],
+) -> Result<(), GitError> {
+    let command = if os == crate::platform::Os::Windows {
+        let (ext, content) = crate::platform::windows_script(terminal, "git", args);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let file = std::env::temp_dir().join(format!("gitsune-difftool-{stamp}.{ext}"));
+        std::fs::write(&file, content)
+            .map_err(|error| GitError::other(format!("cannot prepare the command: {error}")))?;
+        file.to_string_lossy().into_owned()
+    } else {
+        let quoted: Vec<String> = args.iter().map(|a| crate::platform::sh_quote(a)).collect();
+        format!("git {}", quoted.join(" "))
+    };
+    let launch = crate::platform::run_in_terminal(os, terminal, workdir, &command)
+        .map_err(GitError::other)?;
+    crate::platform::launch(&launch).map_err(GitError::other)
+}
+
+/// Starts `git difftool` on its own (tools with a window). A failure in the first second (an
+/// unknown tool, a missing commit) is reported; after that the tool is left to run.
+fn run_difftool_alone(ctx: &git::OpCtx, args: &[String]) -> Result<(), GitError> {
+    use std::io::Read;
+    if !git::diff_tool_configured(ctx) {
+        return Err(GitError::other(
+            "No diff tool is set in your git configuration: set one with \
+             `git config --global diff.tool <name>`. For a tool that prints its result, such as \
+             difftastic, turn on “Run the external diff tool in the terminal” in the settings.",
+        ));
+    }
+    let mut child = std::process::Command::new("git")
+        .args(args)
+        .current_dir(ctx.workdir)
+        .env("PATH", git::tool_path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| GitError::other(format!("could not start git: {error}")))?;
+    for _ in 0..10 {
+        if let Some(status) = child.try_wait().ok().flatten() {
+            if status.success() {
+                return Ok(());
+            }
+            let mut said = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut said);
+            }
+            let said = said.trim();
+            return Err(GitError::other(if said.is_empty() {
+                "The diff tool could not be started.".to_string()
+            } else {
+                said.to_string()
+            }));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // Still running: read what it prints so it never blocks on a full pipe, and wait for it so it
+    // does not stay a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait_with_output();
+    });
+    Ok(())
 }
 
 /// Opens a terminal in the repository (`terminal`, `iterm`, `ghostty`).
@@ -1603,9 +1681,12 @@ pub async fn rebase_onto(
 pub async fn fixup_into(
     repo_id: String,
     target: String,
+    allow_pushed: bool,
     registry: State<'_, RepoRegistry>,
 ) -> Result<git::FixupResult, GitError> {
-    with_ctx(&registry, &repo_id, |ctx| git::fixup_into(ctx, &target))
+    with_ctx(&registry, &repo_id, |ctx| {
+        git::fixup_into(ctx, &target, allow_pushed)
+    })
 }
 
 /// Leaves out the commit a rebase or a cherry-pick is stuck on.

@@ -79,7 +79,7 @@ import { personKey } from "@/lib/metro/people";
 import { describeUpdates, headUpdate } from "@/lib/autoFetch";
 import { ignoreChoices } from "@/lib/gitignore";
 import { paletteEntries, remember } from "@/lib/commandPalette";
-import { sendDesktopNotification } from "@/lib/desktopNotify";
+import { ensureNotificationPermission, sendDesktopNotification } from "@/lib/desktopNotify";
 import { prBadges } from "@/lib/prStatus";
 import { ticketFromBranch } from "@/lib/tickets";
 import { refsOfBranch } from "@/lib/branchRefs";
@@ -130,10 +130,10 @@ async function runSearch(query: string) {
   jumpToMatch(workspace.active.value?.search.rows[workspace.active.value.search.current]);
 }
 
-async function changeSearchMode(mode: SearchMode) {
+async function changeSearchMode(mode: SearchMode, text: string) {
   const tab = active.value;
   if (!tab) return;
-  await workspace.setSearchMode(tab, mode);
+  await workspace.setSearchMode(tab, mode, text);
   jumpToMatch(workspace.active.value?.search.rows[workspace.active.value.search.current]);
   searchBar.value?.focus();
 }
@@ -443,6 +443,7 @@ async function revealCommit(id: string) {
   if (!tab) return;
   const row = await workspace.locateCommit(tab, id);
   if (row === null) {
+    tab.pendingFile = null; // a file asked to be opened with it waits for nothing
     workspace.notify("error", "That commit is not in the graph (its branch may be hidden).");
     return;
   }
@@ -600,13 +601,21 @@ function openExternalDiff() {
 
 // ---------- the fetch made in the background ----------
 
+let notificationAsked = false;
 async function autoFetchTick() {
   // Only while the window is shown; a repository busy with something else waits.
   if (document.visibilityState !== "visible") return;
   for (const tab of workspace.autoFetchDue(autoFetchMinutes.value)) {
     const result = await workspace.autoFetch(tab);
     const news = result ? describeUpdates(tab.name, result.updates) : null;
-    if (news) void sendDesktopNotification(news.title, news.body);
+    if (news) {
+      // The fetch is on by default: the system is asked once, the first time there is news.
+      if (!notificationAsked) {
+        notificationAsked = true;
+        await ensureNotificationPermission();
+      }
+      void sendDesktopNotification(news.title, news.body);
+    }
     // The branch checked out moved on its remote: offer to bring the commits in.
     const head = result ? headUpdate(tab.headBranch, result.updates) : null;
     if (head && !tab.readOnly) {
@@ -1239,7 +1248,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                   : workspace.unstageLines(active!, active!.workDiff!.entry.path, id, lines),
             }"
             :blame="{ load: () => workspace.blame(active!, null, active!.workDiff!.entry.path) }"
-            :external="openExternalDiff"
+            :external="active.workDiff.entry.state === 'untracked' ? null : openExternalDiff"
             @open-commit="revealCommit"
             @close="workspace.closeWorkDiff(active)"
           />
@@ -1247,6 +1256,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             v-else-if="active.openFile && active.selectedCommit"
             :key="`${active.selectedCommit.id}:${active.openFile.path}`"
             v-model:mode="diffMode"
+            :version="active.compareWorktree ? active.compareVersion : undefined"
             class="absolute inset-0 z-20"
             :file="active.openFile"
             :commit-id="active.selectedCommit.id"

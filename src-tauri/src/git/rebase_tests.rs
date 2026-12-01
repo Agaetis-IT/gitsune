@@ -760,7 +760,7 @@ fn fixup_folds_the_staged_changes_into_an_older_commit() {
     let ctx = ctx(&tmp, &stores);
     let original = text(dir, &["rev-parse", "HEAD"]);
 
-    let result = fixup_into(&ctx, &target).unwrap();
+    let result = fixup_into(&ctx, &target, false).unwrap();
     assert_eq!(result.rebase.outcome, RebaseOutcome::Done);
     assert_eq!(result.original, original);
     assert_eq!(subjects(dir, "HEAD~2..HEAD"), ["Add a", "Add b"]);
@@ -786,21 +786,61 @@ fn fixup_is_refused_when_it_makes_no_sense() {
     let stores = RepoStores::default();
     let ctx = ctx(&tmp, &stores);
 
-    let nothing_staged = fixup_into(&ctx, &target).unwrap_err();
+    let nothing_staged = fixup_into(&ctx, &target, false).unwrap_err();
     assert!(nothing_staged.message.contains("Stage"));
     write(dir, "a.txt", "two\n");
     git(dir, &["add", "a.txt"]);
     assert!(
-        fixup_into(&ctx, &target)
+        fixup_into(&ctx, &target, false)
             .unwrap_err()
             .message
             .contains("Amend")
     );
     assert!(
-        fixup_into(&ctx, &root)
+        fixup_into(&ctx, &root, false)
             .unwrap_err()
             .message
             .contains("first commit")
     );
-    assert!(fixup_into(&ctx, "--force").is_err());
+    assert!(fixup_into(&ctx, "--force", false).is_err());
+}
+
+#[test]
+fn fixup_refuses_a_merge_and_asks_before_rewriting_pushed_commits() {
+    let tmp = repo_with(&[("base.txt", "base\n")]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "side"]);
+    commit_file(dir, "side.txt", "side\n", "Side work");
+    git(dir, &["switch", "-q", "-"]);
+    commit_file(dir, "main.txt", "main\n", "Main work");
+    git(dir, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+    let merge = text(dir, &["rev-parse", "HEAD"]);
+    let after = commit_file(dir, "after.txt", "after\n", "After the merge");
+    commit_file(dir, "last.txt", "last\n", "Last");
+    write(dir, "after.txt", "after, fixed\n");
+    git(dir, &["add", "after.txt"]);
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+    let head = text(dir, &["rev-parse", "HEAD"]);
+
+    let refused = fixup_into(&ctx, &merge, false).unwrap_err();
+    assert!(refused.message.contains("merge"), "{}", refused.message);
+
+    // Pretend everything is pushed: an upstream at HEAD.
+    git(dir, &["remote", "add", "origin", "."]);
+    git(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let branch = text(dir, &["branch", "--show-current"]);
+    git(
+        dir,
+        &["branch", "-q", "--set-upstream-to=origin/main", &branch],
+    );
+    let asked = fixup_into(&ctx, &after, false).unwrap_err();
+    assert_eq!(asked.kind, ErrorKind::RewritesPushed);
+    // Nothing was committed: HEAD and the staged change are as they were.
+    assert_eq!(text(dir, &["rev-parse", "HEAD"]), head);
+    assert_eq!(text(dir, &["diff", "--cached", "--name-only"]), "after.txt");
+
+    let done = fixup_into(&ctx, &after, true).unwrap();
+    assert_eq!(done.rebase.outcome, RebaseOutcome::Done);
+    assert_eq!(text(dir, &["show", "HEAD~1:after.txt"]), "after, fixed");
 }

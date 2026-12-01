@@ -17,7 +17,11 @@ fn log_args(text: &str, regex: bool, limit: usize) -> Result<Vec<String>, GitErr
     };
     Ok(vec![
         "log".to_string(),
-        "--all".to_string(),
+        // What the graph shows: not the stash nor the app's own snapshots (`refs/gitsune/`).
+        "--branches".to_string(),
+        "--remotes".to_string(),
+        "--tags".to_string(),
+        "HEAD".to_string(),
         "--format=%H".to_string(),
         format!("-n{limit}"),
         pickaxe,
@@ -54,8 +58,8 @@ mod tests {
     #[test]
     fn the_text_stays_attached_to_its_option() {
         let args = log_args("--output=x", false, 10).unwrap();
-        assert_eq!(args[4], "-S--output=x");
-        assert_eq!(log_args("fn \\w+", true, 10).unwrap()[4], "-Gfn \\w+");
+        assert_eq!(args[7], "-S--output=x");
+        assert_eq!(log_args("fn \\w+", true, 10).unwrap()[7], "-Gfn \\w+");
         assert!(log_args("", false, 10).is_err());
     }
 }

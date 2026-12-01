@@ -287,7 +287,7 @@ export interface RepoBackend {
   revert(repoId: string, commit: string): Promise<CommitOpResult>;
   undoReplay(repoId: string, before: string, after: string): Promise<WorkingStatus>;
   /** Folds the staged changes into the older commit `target` of the current branch. */
-  fixupInto(repoId: string, target: string): Promise<FixupResult>;
+  fixupInto(repoId: string, target: string, allowPushed: boolean): Promise<FixupResult>;
   reset(repoId: string, target: string, mode: ResetMode): Promise<ResetResult>;
   /** Moves any local branch; a branch that is not checked out only has its ref moved. */
   resetBranch(

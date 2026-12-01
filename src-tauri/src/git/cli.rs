@@ -59,6 +59,8 @@ pub enum ErrorKind {
     Conflict,
     /// The user cancelled a long operation.
     Cancelled,
+    /// The operation would rewrite commits already pushed: it needs confirmation.
+    RewritesPushed,
     Other,
 }
 

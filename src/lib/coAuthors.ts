@@ -4,7 +4,9 @@ import type { AuthorCount } from "./api";
 export const coAuthorLine = (author: Pick<AuthorCount, "name" | "email">): string =>
   `Co-authored-by: ${author.name} <${author.email}>`;
 
-const TRAILER = /^[A-Za-z-]+: .+$/;
+/** Trailer keys git and the hosting services write; another `Word: text` line is prose. */
+const TRAILER =
+  /^(Co-authored-by|Signed-off-by|Reviewed-by|Acked-by|Tested-by|Reported-by|Suggested-by|Helped-by|Change-Id|Fixes|Closes|Refs): .+$/i;
 
 /**
  * The description with a `Co-authored-by` line for `author` at its end. Trailers must be in the

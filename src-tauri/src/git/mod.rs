@@ -8,6 +8,7 @@ mod cli;
 mod commit_detail;
 mod compare_worktree;
 mod content_search;
+mod difftool;
 mod file_history;
 mod graph;
 mod graph_page;
@@ -45,6 +46,7 @@ pub use commit_detail::{
 };
 pub use compare_worktree::{worktree_compare_diff, worktree_compare_files};
 pub use content_search::commits_changing;
+pub use difftool::{diff_tool_configured, parent_or_empty_tree};
 pub use file_history::{FileHistory, file_history};
 pub use graph_page::{
     GraphCache, GraphMeta, GraphPage, build_graph_cache_with, graph_meta, graph_page, graph_search,

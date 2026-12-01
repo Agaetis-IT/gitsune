@@ -810,8 +810,9 @@ describe("commit details and open file", () => {
     await workspace.openPath("/fake/a");
     const tab = workspace.tabs.value[0];
 
-    const newer = { ...commitRow(2), time: 2_000 };
-    const older = { ...commitRow(7), time: 1_000 };
+    // A rebased commit keeps its old author date: the graph order decides, not the time.
+    const newer = { ...commitRow(2), time: 1_000 };
+    const older = { ...commitRow(7), time: 2_000 };
     workspace.compare(tab, older); // nothing selected yet: a plain selection
     expect(tab.compareBase).toBeNull();
     expect(tab.selectedCommit?.id).toBe("id-7");
@@ -855,6 +856,26 @@ describe("commit details and open file", () => {
     expect(tab.compareWorktree).toBe(false);
   });
 
+  it("reads the comparison with the working tree again when the working tree changes", async () => {
+    let files = [FILE];
+    const { workspace } = setup({ worktreeCompareFiles: async () => files });
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+    workspace.compareWithWorktree(tab, commitRow(4));
+    await vi.waitFor(() => expect(tab.detail?.files).toEqual([FILE]));
+    workspace.openFile(tab, FILE);
+
+    const other = { ...FILE, path: "other.ts" };
+    files = [FILE, other];
+    await workspace.refreshStatus(tab, true);
+    await vi.waitFor(() => expect(tab.detail?.files).toEqual([FILE, other]));
+    expect(tab.compareVersion).toBe(1); // the open diff reloads
+
+    files = [other];
+    await workspace.refreshStatus(tab, true);
+    await vi.waitFor(() => expect(tab.openFile).toBeNull()); // its file is no longer listed
+  });
+
   it("says why two ids cannot be compared", async () => {
     const { workspace } = setup();
     await workspace.openPath("/fake/a");
@@ -893,6 +914,11 @@ describe("commit details and open file", () => {
     expect(tab.openFile).toMatchObject({ path: "src/now.ts", oldPath: "src/before.ts" });
     expect(tab.pendingFile).toBeNull();
 
+    workspace.openFileAt(tab, entry);
+    workspace.select(tab, 2, commitRow(2)); // another commit: the file is forgotten
+    expect(tab.pendingFile).toBeNull();
+    expect(tab.openFile).toBeNull();
+
     workspace.closeFileHistory(tab);
     expect(tab.fileHistory).toBeNull();
   });
@@ -919,8 +945,11 @@ describe("commit details and open file", () => {
       false,
       expect.any(Number),
     );
+    await workspace.setSearchMode(tab, "messages", "2"); // the text typed but not yet searched
+    expect(tab.search.query).toBe("2");
+    expect(tab.search.total).toBe(2);
     workspace.clearSearch(tab);
-    expect(tab.searchMode).toBe("content"); // the mode is kept for the next search
+    expect(tab.searchMode).toBe("messages"); // the mode is kept for the next search
   });
 
   it("folds the staged changes into a commit and undoes it in two steps", async () => {
@@ -931,12 +960,35 @@ describe("commit details and open file", () => {
     const tab = workspace.tabs.value[0];
 
     await workspace.fixupInto(tab, { id: "id-4", label: "id-4" });
-    expect(backend.fixupInto).toHaveBeenCalledWith("/fake/a", "id-4");
+    expect(backend.fixupInto).toHaveBeenCalledWith("/fake/a", "id-4", false);
     const notice = lastOf(workspace.notices.value);
     expect(notice?.text).toContain("Folded");
     await notice?.action?.run();
     expect(undoReplay).toHaveBeenCalledWith("/fake/a", "f".repeat(40), "a".repeat(40));
     expect(undoCommit).toHaveBeenCalledWith("/fake/a", "c".repeat(40), "f".repeat(40));
+  });
+
+  it("asks before folding changes into a pushed commit", async () => {
+    const fixupInto = vi.fn(async (_r: string, _t: string, allowPushed: boolean) => {
+      if (!allowPushed)
+        throw new GitCommandError("rewritesPushed", "That commit is already pushed");
+      return {
+        status: cleanStatus(),
+        outcome: "done" as const,
+        before: "f".repeat(40),
+        after: "a".repeat(40),
+        original: "c".repeat(40),
+      };
+    });
+    const { workspace } = setup({ fixupInto });
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+
+    await workspace.fixupInto(tab, { id: "id-4", label: "id-4" });
+    const notice = lastOf(workspace.notices.value);
+    expect(notice?.action?.label).toBe("Fold anyway");
+    await notice?.action?.run();
+    expect(fixupInto).toHaveBeenLastCalledWith("/fake/a", "id-4", true);
   });
 
   it("drops the selection when the graph is rebuilt", async () => {
@@ -3916,7 +3968,14 @@ describe("opening things outside the application", () => {
     await workspace.openDifftool(tab, "iterm");
     expect(backend.openDifftool).toHaveBeenLastCalledWith(
       "/fake/alpha",
-      { id: "id-3", base: null, staged: false, path: FILE.path },
+      {
+        id: "id-3",
+        base: null,
+        worktree: false,
+        staged: false,
+        path: FILE.path,
+        oldPath: FILE.oldPath,
+      },
       "iterm",
     );
 

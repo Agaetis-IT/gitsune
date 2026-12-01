@@ -33,7 +33,8 @@ const emit = defineEmits<{
   search: [query: string];
   step: [delta: 1 | -1];
   clear: [];
-  "update:mode": [mode: SearchMode];
+  /** With the text in the box, which may not have been searched yet. */
+  "update:mode": [mode: SearchMode, text: string];
   /** Esc, or the close button: the box goes away. */
   close: [];
 }>();
@@ -54,6 +55,12 @@ function onInput() {
   clearTimeout(timer);
   // Searching the content reads every diff of the history: only on Enter.
   if (props.mode === "messages") timer = setTimeout(sendNow, 200);
+}
+
+function changeMode(mode: SearchMode) {
+  clearTimeout(timer);
+  pending = false;
+  emit("update:mode", mode, text.value);
 }
 
 function clear() {
@@ -123,7 +130,7 @@ onBeforeUnmount(() => clearTimeout(timer));
         "
         :aria-pressed="mode === choice.id"
         :title="choice.title"
-        @click="emit('update:mode', choice.id)"
+        @click="changeMode(choice.id)"
       >
         {{ choice.label }}
       </button>

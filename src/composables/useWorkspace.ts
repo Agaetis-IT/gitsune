@@ -251,6 +251,8 @@ export interface RepoTab {
   pendingFile: { commitId: string; file: FileChange } | null;
   /** `selectedCommit` is compared with the working tree as it is now (staged or not). */
   compareWorktree: boolean;
+  /** Incremented when the working tree changed during such a comparison: the diff is read again. */
+  compareVersion: number;
   /** Vertical scroll of the graph, restored when coming back to the tab. */
   scrollTop: number;
   /** Incremented for each graph request so late answers can be ignored. */
@@ -593,6 +595,7 @@ export function createWorkspace(
   function applyStatus(tab: RepoTab, status: WorkingStatus, reloadDiff = false): void {
     const changed = JSON.stringify(tab.status) !== JSON.stringify(status);
     if (changed) tab.status = status;
+    if (tab.compareWorktree && (changed || reloadDiff)) void reloadWorktreeCompare(tab);
     const open = tab.workDiff;
     if (!open) return;
     const list = open.area === "staged" ? status.staged : status.unstaged;
@@ -1789,11 +1792,22 @@ export function createWorkspace(
   }
 
   /** Folds the staged changes into an older commit of the branch, with an Undo. */
-  async function fixupInto(tab: RepoTab, target: { id: string; label: string }): Promise<void> {
-    const result = await write(tab, () => backend.fixupInto(tab.id, target.id));
+  async function fixupInto(
+    tab: RepoTab,
+    target: { id: string; label: string },
+    allowPushed = false,
+  ): Promise<void> {
+    const result = await write(tab, () => backend.fixupInto(tab.id, target.id, allowPushed));
     if (!result) {
       void refreshStatus(tab, true);
       const failure = tab.writeError;
+      if (failure?.kind === "rewritesPushed") {
+        notify("error", failure.message, {
+          label: "Fold anyway",
+          run: () => fixupInto(tab, target, true),
+        });
+        return;
+      }
       if (failure && INLINE_ERRORS.includes(failure.kind)) notify("error", failure.message);
       return;
     }
@@ -1959,6 +1973,7 @@ export function createWorkspace(
         selectedCommit: null,
         compareBase: null,
         compareWorktree: false,
+        compareVersion: 0,
         fileHistory: null,
         pendingFile: null,
         scrollTop: 0,
@@ -2405,14 +2420,16 @@ export function createWorkspace(
       tab.selectedCommit = commit;
       void loadDetail(tab, commit.id);
     }
-    if (commit && tab.pendingFile?.commitId === commit.id) {
-      tab.openFile = tab.pendingFile.file;
+    if (commit && tab.pendingFile) {
+      // Only for the commit it was asked with; selecting another one forgets it.
+      if (tab.pendingFile.commitId === commit.id) tab.openFile = tab.pendingFile.file;
       tab.pendingFile = null;
     }
   }
 
   /**
-   * Compares the selected commit with another one: the older of the two is the old side, so
+   * Compares the selected commit with another one: the older of the two (lower in the graph) is
+   * the old side, so
    * the files listed are what changed from the older to the newer. Without a selected commit,
    * or with the same one, the row is simply selected.
    */
@@ -2424,7 +2441,9 @@ export function createWorkspace(
 
   /** Compares two commits, the older one as the old side. */
   function compareRows(tab: RepoTab, first: GraphRow, second: GraphRow): void {
-    const [base, target] = second.time < first.time ? [second, first] : [first, second];
+    // The graph is in topological order, newest first: the higher row is the older commit. (The
+    // author time is not reliable: a rebased commit keeps its old date.)
+    const [base, target] = second.row > first.row ? [second, first] : [first, second];
     tab.wip = false;
     tab.workDiff = null;
     clearSelection(tab);
@@ -2460,6 +2479,26 @@ export function createWorkspace(
       return;
     }
     compareRows(tab, first, second);
+  }
+
+  /**
+   * The working tree changed while a commit is compared with it: the list of files is read again
+   * (without clearing it), and the open diff reloads, or closes when its file is no longer listed.
+   */
+  async function reloadWorktreeCompare(tab: RepoTab): Promise<void> {
+    const commit = tab.selectedCommit;
+    if (!tab.compareWorktree || !commit) return;
+    const request = tab.detailRequest;
+    try {
+      const files = await backend.worktreeCompareFiles(tab.id, commit.id);
+      if (request !== tab.detailRequest || !tab.compareWorktree || !tab.detail) return;
+      tab.detail = { ...tab.detail, files };
+      const open = tab.openFile;
+      if (open && !files.some((file) => file.path === open.path)) tab.openFile = null;
+      else if (open) tab.compareVersion++;
+    } catch {
+      // The next change tries again.
+    }
   }
 
   /** Compares a commit with the working tree: what changed since that commit, staged or not. */
@@ -2554,11 +2593,19 @@ export function createWorkspace(
     }
   }
 
-  /** Changes what the search looks in, and searches again for the same text. */
-  async function setSearchMode(tab: RepoTab, mode: SearchMode): Promise<void> {
-    if (tab.searchMode === mode) return;
+  /**
+   * Changes what the search looks in, and searches again: for `text` (what the box holds, which
+   * may not have been searched yet), or else the last query.
+   */
+  async function setSearchMode(
+    tab: RepoTab,
+    mode: SearchMode,
+    text: string = tab.search.query,
+  ): Promise<void> {
+    if (tab.searchMode === mode && text === tab.search.query) return;
     tab.searchMode = mode;
-    if (tab.search.query.trim()) await search(tab, tab.search.query);
+    if (text.trim()) await search(tab, text);
+    else clearSearch(tab);
   }
 
   /** Moves to the next (or previous) match; returns its row, `null` when there is none. */
@@ -2897,12 +2944,21 @@ export function createWorkspace(
   async function openDifftool(tab: RepoTab, terminal: string | null): Promise<void> {
     const work = tab.workDiff;
     const target: DifftoolTarget = work
-      ? { id: null, base: null, staged: work.area === "staged", path: work.entry.path }
+      ? {
+          id: null,
+          base: null,
+          worktree: false,
+          staged: work.area === "staged",
+          path: work.entry.path,
+          oldPath: work.entry.oldPath,
+        }
       : {
           id: tab.selectedCommit?.id ?? null,
           base: tab.compareBase?.id ?? null,
+          worktree: tab.compareWorktree,
           staged: false,
           path: tab.openFile?.path ?? null,
+          oldPath: tab.openFile?.oldPath ?? null,
         };
     if (!work && !target.id) return;
     try {

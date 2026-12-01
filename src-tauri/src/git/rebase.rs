@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::branches::{fallback_identity, resolve};
-use super::cli::{GitError, RunOptions, error_from};
+use super::cli::{ErrorKind, GitError, RunOptions, error_from};
 use super::ops::{OpCtx, head_id};
 use super::status::{OperationKind, WorkingStatus};
 
@@ -520,7 +520,10 @@ fn autosquash_items(commits: &[RebaseCommit], target: &str, fixup: &str) -> Vec<
 /// then a rebase that puts the new commit right after `target` as a `fixup` (what
 /// `rebase --autosquash` does, with the list shown being the one that runs). Unstaged changes are
 /// stashed meanwhile. A conflict leaves the rebase in progress, as for any rebase.
-pub fn fixup_into(ctx: &OpCtx, target: &str) -> Result<FixupResult, GitError> {
+///
+/// Commits already on the upstream are only rewritten with `allow_pushed`; otherwise the answer is
+/// [`ErrorKind::RewritesPushed`], for the interface to ask first.
+pub fn fixup_into(ctx: &OpCtx, target: &str, allow_pushed: bool) -> Result<FixupResult, GitError> {
     check_target(target)?;
     let (original, fixup) = {
         let _write = ctx.stores.begin_write()?;
@@ -560,15 +563,30 @@ pub fn fixup_into(ctx: &OpCtx, target: &str) -> Result<FixupResult, GitError> {
             &["rev-list", "--parents", "-n1", &target],
             RunOptions::background(),
         )?;
-        if parents.stdout_text().split_whitespace().count() < 2 {
-            return Err(GitError::other(
-                "The first commit cannot be fixed up: there is nothing before it.",
-            ));
+        match parents.stdout_text().split_whitespace().count() {
+            0 | 1 => {
+                return Err(GitError::other(
+                    "The first commit cannot be fixed up: there is nothing before it.",
+                ));
+            }
+            2 => {}
+            _ => {
+                return Err(GitError::other(
+                    "A merge commit cannot be fixed up from here.",
+                ));
+            }
         }
         let range = format!("{target}..HEAD");
         if count(ctx, &["--merges", &range])? > 0 {
             return Err(GitError::other(
                 "There is a merge after that commit: it cannot be fixed up from here.",
+            ));
+        }
+        if !allow_pushed && rebase_plan(ctx, &format!("{target}^"))?.pushed > 0 {
+            return Err(GitError::new(
+                ErrorKind::RewritesPushed,
+                "That commit is already pushed: folding changes into it rewrites the branch, \
+                 which will then have to be force-pushed.",
             ));
         }
         let mut env = fallback_identity(ctx);
@@ -587,9 +605,33 @@ pub fn fixup_into(ctx: &OpCtx, target: &str) -> Result<FixupResult, GitError> {
     };
     let (target, fixup) = fixup;
     let onto = format!("{target}^");
-    let plan = rebase_plan(ctx, &onto)?;
+    // Whatever goes wrong before the rebase is done takes the fixup commit back, the changes
+    // staged again as they were.
+    let take_back = |error: GitError| -> GitError {
+        let _ = ctx.runner().run(
+            ctx.workdir,
+            &["reset", "--soft", &original],
+            RunOptions::default(),
+        );
+        error
+    };
+    let plan = rebase_plan(ctx, &onto).map_err(take_back)?;
     let items = autosquash_items(&plan.commits, &target, &fixup);
-    let mut result = rebase(ctx, &onto, Some(&items), true)?;
+    let listed = |id: &str| items.iter().any(|item| item.id == id);
+    if !listed(&target) || !listed(&fixup) {
+        return Err(take_back(GitError::other(
+            "The commits between that commit and HEAD cannot be replayed one by one.",
+        )));
+    }
+    let mut result = match rebase(ctx, &onto, Some(&items), true) {
+        Ok(result) => result,
+        Err(error) => {
+            // A rebase that started and stopped is left for the banner; one that never started
+            // leaves the fixup commit on the branch: take it back.
+            let started = ctx.status().ok().and_then(|s| s.operation).is_some();
+            return Err(if started { error } else { take_back(error) });
+        }
+    };
     // Undo first goes back to just after the fixup commit, then takes that commit back.
     result.before = fixup;
     Ok(FixupResult {

@@ -222,8 +222,31 @@ pub fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// Opens a terminal in `dir` that runs `command` (a line for `sh`, or for the Windows shells).
-/// The window stays open afterwards so the output can be read.
+/// A script for the Windows terminal `id` that runs `program` with `args` (written to a file:
+/// quoting a command line for `cmd` and PowerShell through another program's arguments is not
+/// reliable). Returns the extension the file needs and its content.
+pub fn windows_script(id: &str, program: &str, args: &[String]) -> (&'static str, String) {
+    if id == "powershell" {
+        let quoted: Vec<String> = args
+            .iter()
+            .map(|arg| format!("'{}'", arg.replace('\'', "''")))
+            .collect();
+        ("ps1", format!("& {program} {}\r\n", quoted.join(" ")))
+    } else {
+        // Paths cannot contain `"` on Windows; `%` is doubled so cmd does not expand it.
+        let quoted: Vec<String> = args
+            .iter()
+            .map(|arg| format!("\"{}\"", arg.replace('%', "%%")))
+            .collect();
+        (
+            "cmd",
+            format!("@echo off\r\n{program} {}\r\n", quoted.join(" ")),
+        )
+    }
+}
+
+/// Opens a terminal in `dir` that runs `command`: a line for `sh`, or on Windows the path of a
+/// script made by [`windows_script`]. The window stays open afterwards so the output can be read.
 pub fn run_in_terminal(os: Os, id: &str, dir: &Path, command: &str) -> Result<Launch, String> {
     if !terminals(os).iter().any(|t| t.id == id) {
         return Err(format!("unknown terminal: {id}"));
@@ -287,7 +310,16 @@ pub fn run_in_terminal(os: Os, id: &str, dir: &Path, command: &str) -> Result<La
         (Os::Windows, "wt") => Launch::new("wt", &["-d", &dir_text, "cmd", "/K", command]),
         (Os::Windows, "powershell") => Launch::new(
             "cmd",
-            &["/C", "start", "powershell", "-NoExit", "-Command", command],
+            &[
+                "/C",
+                "start",
+                "powershell",
+                "-NoExit",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                command,
+            ],
         )
         .in_dir(dir),
         (Os::Windows, _) => Launch::new("cmd", &["/C", "start", "cmd", "/K", command]).in_dir(dir),
@@ -455,6 +487,17 @@ mod tests {
         assert_eq!(windows.args, ["-d", "/tmp/repo", "cmd", "/K", "git x"]);
 
         assert!(run_in_terminal(Os::Linux, "nope", dir, "git x").is_err());
+    }
+
+    #[test]
+    fn windows_scripts_quote_each_argument_for_their_shell() {
+        let args = ["difftool".to_string(), "50% it's.txt".to_string()];
+        let (ext, cmd) = windows_script("cmd", "git", &args);
+        assert_eq!(ext, "cmd");
+        assert!(cmd.contains("git \"difftool\" \"50%% it's.txt\""), "{cmd}");
+        let (ext, ps) = windows_script("powershell", "git", &args);
+        assert_eq!(ext, "ps1");
+        assert!(ps.starts_with("& git 'difftool' '50% it''s.txt'"), "{ps}");
     }
 
     fn args(launch: &Launch) -> Vec<&str> {

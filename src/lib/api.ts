@@ -320,16 +320,22 @@ export const openInEditor = (repoId: string, editor: string, path: string | null
   gitInvoke<void>("open_in_editor", { repoId, editor, path });
 export const openInTerminal = (repoId: string, terminal: string) =>
   gitInvoke<void>("open_in_terminal", { repoId, terminal });
-/** What `git difftool` shows: a commit, two commits, or the working tree (no `id`). */
+/**
+ * What `git difftool` shows: a commit against its parent or `base`, a commit against the working
+ * tree (`worktree`), or without `id` the working tree (`staged`: the index against HEAD).
+ */
 export interface DifftoolTarget {
   id: string | null;
   base: string | null;
+  worktree: boolean;
   staged: boolean;
   path: string | null;
+  /** The previous name of a renamed file. */
+  oldPath: string | null;
 }
 /** Opens the diff tool of the git configuration; in `terminal` when given (tools that print). */
 export const openDifftool = (repoId: string, target: DifftoolTarget, terminal: string | null) =>
-  gitInvoke<void>("open_difftool", { repoId, ...target, terminal });
+  gitInvoke<void>("open_difftool", { repoId, target, terminal });
 /** Whether the user is signed in with the command line tool of a host (`az`, `gh`). */
 export interface HostStatus {
   host: string;
@@ -539,6 +545,7 @@ export type GitErrorKind =
   | "divergedBranches"
   | "conflict"
   | "cancelled"
+  | "rewritesPushed"
   | "other";
 
 /** A git operation that failed, with what the interface needs to react to it. */
@@ -1083,8 +1090,8 @@ export const rebasePreview = (repoId: string, onto: string) =>
 export type FixupResult = RebaseResult & { original: string };
 
 /** Folds the staged changes into an older commit of the current branch (fixup + autosquash). */
-export const fixupInto = (repoId: string, target: string) =>
-  gitInvoke<FixupResult>("fixup_into", { repoId, target });
+export const fixupInto = (repoId: string, target: string, allowPushed: boolean) =>
+  gitInvoke<FixupResult>("fixup_into", { repoId, target, allowPushed });
 
 export const rebaseOnto = (
   repoId: string,

@@ -20,7 +20,11 @@ fn check_pattern(pattern: &str) -> Result<(), GitError> {
 /// of its own, after a line break if the file does not end with one. `None` when the exact
 /// line is already there.
 fn appended(current: &str, pattern: &str) -> Option<String> {
-    if current.lines().any(|line| line.trim() == pattern.trim()) {
+    // Written as it is: a trailing `\ ` is an escaped space that trimming would break.
+    if current
+        .lines()
+        .any(|line| line.trim_end_matches('\r') == pattern)
+    {
         return None;
     }
     let separator = if current.is_empty() || current.ends_with('\n') {
@@ -28,7 +32,7 @@ fn appended(current: &str, pattern: &str) -> Option<String> {
     } else {
         "\n"
     };
-    Some(format!("{separator}{}\n", pattern.trim()))
+    Some(format!("{separator}{pattern}\n"))
 }
 
 /// Appends `pattern` to the `.gitignore` of the root (created when missing).
@@ -62,6 +66,8 @@ mod tests {
         assert_eq!(appended("target/\n", "*.log").as_deref(), Some("*.log\n"));
         assert_eq!(appended("target/", "*.log").as_deref(), Some("\n*.log\n"));
         assert_eq!(appended("a\n*.log\n", "*.log"), None);
+        assert_eq!(appended("a\r\n*.log\r\n", "*.log"), None);
+        assert_eq!(appended("", "/name\\ ").as_deref(), Some("/name\\ \n"));
     }
 
     #[test]
