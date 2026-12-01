@@ -19,6 +19,7 @@ import ContextMenu from "@/components/ContextMenu.vue";
 import { useGeneralSettings } from "@/composables/useGeneralSettings";
 import CommandPalette from "@/components/CommandPalette.vue";
 import ActivityPanel from "@/components/ActivityPanel.vue";
+import FileHistoryPanel from "@/components/FileHistoryPanel.vue";
 import HistoryPanel from "@/components/HistoryPanel.vue";
 import CommitPanel from "@/components/CommitPanel.vue";
 import DiffView from "@/components/DiffView.vue";
@@ -56,7 +57,7 @@ import { type AppMenuState, buildMenuModel, parseMenuAction } from "@/lib/appMen
 import { revealInFinder } from "@/lib/api";
 import { hasNativeMenu, setNativeMenu } from "@/lib/nativeMenu";
 import { useSettings } from "@/composables/useSettings";
-import { useWorkspace } from "@/composables/useWorkspace";
+import { type SearchMode, useWorkspace } from "@/composables/useWorkspace";
 import type {
   FileChange,
   GraphRow,
@@ -75,7 +76,8 @@ import {
   worktreeMenu,
 } from "@/lib/menus";
 import { personKey } from "@/lib/metro/people";
-import { describeUpdates } from "@/lib/autoFetch";
+import { describeUpdates, headUpdate } from "@/lib/autoFetch";
+import { ignoreChoices } from "@/lib/gitignore";
 import { paletteEntries, remember } from "@/lib/commandPalette";
 import { sendDesktopNotification } from "@/lib/desktopNotify";
 import { prBadges } from "@/lib/prStatus";
@@ -128,6 +130,14 @@ async function runSearch(query: string) {
   jumpToMatch(workspace.active.value?.search.rows[workspace.active.value.search.current]);
 }
 
+async function changeSearchMode(mode: SearchMode) {
+  const tab = active.value;
+  if (!tab) return;
+  await workspace.setSearchMode(tab, mode);
+  jumpToMatch(workspace.active.value?.search.rows[workspace.active.value.search.current]);
+  searchBar.value?.focus();
+}
+
 function stepMatch(delta: 1 | -1) {
   const tab = active.value;
   if (tab) jumpToMatch(workspace.stepMatch(tab, delta));
@@ -158,7 +168,13 @@ const canHideLane = computed(() => {
 
 type MenuTarget =
   | { kind: "ref"; ref: RefInfo; commitId: string | null }
-  | { kind: "commit"; id: string; author: string; pullRequestTarget: string | null }
+  | {
+      kind: "commit";
+      id: string;
+      author: string;
+      pullRequestTarget: string | null;
+      commit: GraphRow;
+    }
   | { kind: "lane"; lane: Lane }
   | { kind: "worktree"; tree: Worktree };
 const menu = ref<{ target: MenuTarget; items: MenuItem[]; x: number; y: number } | null>(null);
@@ -253,10 +269,13 @@ function onGraphMenu(target: GraphContextTarget) {
         id: target.commit.id,
         author: target.commit.author,
         pullRequestTarget,
+        commit: target.commit,
       },
       items: commitMenu(target.commit, {
         ...menuContext(false, false, false),
         pullRequestTarget,
+        selectedId: tab.selectedCommit?.id ?? null,
+        hasStaged: (tab.status?.staged.length ?? 0) > 0,
         authorFocused:
           tab.focusAuthor !== null && tab.focusAuthor === personKey(target.commit.author),
       }),
@@ -322,6 +341,7 @@ function onMenuSelect(id: string) {
       }
     } else if (id === "cherryPick") void workspace.cherryPick(tab, { id: t.id, label: short });
     else if (id === "revert") void workspace.revert(tab, { id: t.id, label: short });
+    else if (id === "fixupInto") void workspace.fixupInto(tab, { id: t.id, label: short });
     else if (id === "reset") workspace.askReset(tab, { id: t.id, label: short });
     else if (id === "rebase") void workspace.askRebase(tab, t.id);
     else if (id === "rebaseInteractive") void workspace.askRebase(tab, t.id, true);
@@ -330,7 +350,9 @@ function onMenuSelect(id: string) {
         tab,
         tab.focusAuthor !== null && tab.focusAuthor === personKey(t.author) ? null : t.author,
       );
-    } else if (id === "copyId") copy(t.id);
+    } else if (id === "compareSelected") workspace.compare(tab, t.commit);
+    else if (id === "compareWorktree") workspace.compareWithWorktree(tab, t.commit);
+    else if (id === "copyId") copy(t.id);
   } else if (t.kind === "worktree") {
     const tree = t.tree;
     if (id === "open") void workspace.openWorktree(tree);
@@ -377,7 +399,10 @@ function onMenuSelect(id: string) {
       const lane = laneOfRef(ref);
       if (lane !== null) workspace.toggleHighlight(tab, lane);
     } else if (id === "hide") workspace.toggleRef(tab, ref.fullName);
-    else if (id === "copyName") copy(ref.name);
+    else if (id === "compareHead") {
+      const headId = tab.source?.meta.refs.find((r) => r.isHead)?.target;
+      if (headId) void workspace.compareIds(tab, headId, ref.target);
+    } else if (id === "copyName") copy(ref.name);
     else if (id === "openTicket") {
       const name = ref.kind === "remote" ? ref.name.slice(ref.name.indexOf("/") + 1) : ref.name;
       const ticket = ticketFromBranch(name);
@@ -582,6 +607,15 @@ async function autoFetchTick() {
     const result = await workspace.autoFetch(tab);
     const news = result ? describeUpdates(tab.name, result.updates) : null;
     if (news) void sendDesktopNotification(news.title, news.body);
+    // The branch checked out moved on its remote: offer to bring the commits in.
+    const head = result ? headUpdate(tab.headBranch, result.updates) : null;
+    if (head && !tab.readOnly) {
+      const count = `${head.newCommits} new commit${head.newCommits === 1 ? "" : "s"}`;
+      workspace.notify("info", `${tab.name}: ${count} on ${head.upstream}.`, {
+        label: "Pull",
+        run: () => workspace.pull(tab),
+      });
+    }
   }
 }
 let autoFetchTimer: ReturnType<typeof setInterval> | undefined;
@@ -629,11 +663,25 @@ const integrations = useIntegrations();
 const { info: platform } = usePlatform();
 const { fileMenu, closeFileMenu } = useFileMenu();
 
-const fileMenuItems = computed<MenuItem[]>(() => [
-  { id: "openEditor", label: `Open in ${integrations.editorLabel()}` },
-  { id: "openTerminal", label: `Open ${integrations.terminalLabel()} in the repository` },
-  { id: "copyPath", label: "Copy the path", separatorBefore: true },
-]);
+const fileMenuItems = computed<MenuItem[]>(() => {
+  const target = fileMenu.value;
+  const readOnly = active.value?.readOnly ?? false;
+  const ignore: MenuItem[] = target?.untracked
+    ? ignoreChoices(target.path).map((choice, index) => ({
+        id: `ignore:${choice.pattern}`,
+        label: `${choice.label} (${choice.pattern})`,
+        separatorBefore: index === 0,
+        disabled: readOnly ? "Read-only mode is on." : undefined,
+      }))
+    : [];
+  return [
+    { id: "fileHistory", label: "Show the history of this file" },
+    { id: "openEditor", label: `Open in ${integrations.editorLabel()}`, separatorBefore: true },
+    { id: "openTerminal", label: `Open ${integrations.terminalLabel()} in the repository` },
+    ...ignore,
+    { id: "copyPath", label: "Copy the path", separatorBefore: true },
+  ];
+});
 
 function onFileMenuSelect(id: string) {
   const tab = active.value;
@@ -643,6 +691,12 @@ function onFileMenuSelect(id: string) {
   if (id === "openEditor") void workspace.openInEditor(tab, integrations.editor.value, target.path);
   else if (id === "openTerminal") void workspace.openInTerminal(tab, integrations.terminal.value);
   else if (id === "copyPath") copy(target.path);
+  else if (id === "fileHistory") {
+    workspace.historyOpen.value = false;
+    workspace.activityOpen.value = false;
+    void workspace.openFileHistory(tab, target.path);
+  } else if (id.startsWith("ignore:"))
+    void workspace.addToGitignore(tab, id.slice("ignore:".length));
 }
 
 // A menu belongs to one repository.
@@ -1075,6 +1129,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             ref="searchBar"
             class="absolute top-2 right-6 z-30 shadow-md"
             :query="active.search.query"
+            :mode="active.searchMode"
             :total="active.search.total"
             :current="active.search.current"
             :loading="active.search.loading"
@@ -1082,6 +1137,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             @search="runSearch"
             @step="stepMatch"
             @clear="workspace.clearSearch(active)"
+            @update:mode="changeSearchMode"
             @close="closeSearch"
           />
           <MetroGraph
@@ -1101,6 +1157,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             :initials="graphSettings.showInitials.value"
             :pr-badges="activePrBadges"
             :focus-author="active.focusAuthor"
+            :compare-row="active.compareBase?.row ?? null"
             @pr-click="workspace.openPullRequestPage(active, $event)"
             @update:density="graphSettings.setDensity"
             @wip-click="workspace.selectWip(active)"
@@ -1217,6 +1274,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           v-else
           :commit="active.selectedCommit"
           :base="active.compareBase"
+          :worktree="active.compareWorktree"
           :detail="active.detail"
           :loading="active.detailLoading"
           :error="active.detailError"
@@ -1232,6 +1290,11 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         v-if="workspace.activityOpen.value"
         :tab="active"
         @close="workspace.activityOpen.value = false"
+      />
+      <FileHistoryPanel
+        :tab="active"
+        @close="workspace.closeFileHistory(active)"
+        @open-commit="revealCommit"
       />
       <HistoryPanel
         v-if="workspace.historyOpen.value"

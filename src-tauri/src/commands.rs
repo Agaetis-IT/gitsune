@@ -274,6 +274,33 @@ pub async fn get_compare_detail(
     git::compare_detail(&registry.get(&repo_id)?, &base, &id)
 }
 
+/// The files of the working tree that differ from commit `id`.
+#[tauri::command]
+pub async fn get_worktree_compare_files(
+    repo_id: String,
+    id: String,
+    registry: State<'_, RepoRegistry>,
+) -> Result<Vec<git::FileChange>, GitError> {
+    with_ctx(&registry, &repo_id, |ctx| {
+        git::worktree_compare_files(ctx, &id)
+    })
+}
+
+/// Diff of one file from commit `id` to the working tree.
+#[tauri::command]
+pub async fn get_worktree_compare_diff(
+    repo_id: String,
+    id: String,
+    path: String,
+    old_path: Option<String>,
+    force: bool,
+    registry: State<'_, RepoRegistry>,
+) -> Result<FileDiff, GitError> {
+    with_ctx(&registry, &repo_id, |ctx| {
+        git::worktree_compare_diff(ctx, &id, &path, old_path.as_deref(), force)
+    })
+}
+
 /// Diff of one file between two commits.
 #[tauri::command]
 pub async fn get_compare_file_diff(
@@ -327,6 +354,32 @@ pub async fn search_commits(
     Ok(git::graph_search(&repo, &graph, &query, limit))
 }
 
+/// Rows of the current graph whose diff adds or removes `text` (`git log -S`), or with `regex`
+/// changes a line matching it (`git log -G`). Newest first, at most `limit`.
+#[tauri::command]
+pub async fn search_content(
+    repo_id: String,
+    text: String,
+    regex: bool,
+    limit: usize,
+    registry: State<'_, RepoRegistry>,
+) -> Result<SearchResult, GitError> {
+    let ids = with_ctx(&registry, &repo_id, |ctx| {
+        git::commits_changing(ctx, &text, regex, limit)
+    })?;
+    let (_, graph) = registry.graph(&repo_id, None).map_err(GitError::other)?;
+    // Commits only reachable from hidden branches are not in the graph: they are left out.
+    let mut rows: Vec<usize> = git::locate_commits(&graph, &ids)
+        .into_iter()
+        .flatten()
+        .collect();
+    rows.sort_unstable();
+    Ok(SearchResult {
+        total: rows.len(),
+        rows,
+    })
+}
+
 /// Rows of the given commit ids in the current graph (`null` for commits it does not contain).
 /// Used after a refresh to find where the selected commit and the top of the view went.
 #[tauri::command]
@@ -351,6 +404,28 @@ fn with_ctx<T>(
     operation(&git::OpCtx {
         workdir: &workdir,
         stores: &stores,
+    })
+}
+
+/// The commits that changed a file, following its renames.
+#[tauri::command]
+pub async fn get_file_history(
+    repo_id: String,
+    path: String,
+    registry: State<'_, RepoRegistry>,
+) -> Result<git::FileHistory, GitError> {
+    with_ctx(&registry, &repo_id, |ctx| git::file_history(ctx, &path))
+}
+
+/// Appends a pattern to the `.gitignore` of the root of the working tree.
+#[tauri::command]
+pub async fn add_to_gitignore(
+    repo_id: String,
+    pattern: String,
+    registry: State<'_, RepoRegistry>,
+) -> Result<git::WorkingStatus, GitError> {
+    with_ctx(&registry, &repo_id, |ctx| {
+        git::add_to_gitignore(ctx, &pattern)
     })
 }
 
@@ -1521,6 +1596,16 @@ pub async fn rebase_onto(
     with_ctx(&registry, &repo_id, |ctx| {
         git::rebase(ctx, &onto, items.as_deref(), autostash)
     })
+}
+
+/// Folds the staged changes into an older commit of the current branch (fixup + autosquash).
+#[tauri::command]
+pub async fn fixup_into(
+    repo_id: String,
+    target: String,
+    registry: State<'_, RepoRegistry>,
+) -> Result<git::FixupResult, GitError> {
+    with_ctx(&registry, &repo_id, |ctx| git::fixup_into(ctx, &target))
 }
 
 /// Leaves out the commit a rebase or a cherry-pick is stuck on.

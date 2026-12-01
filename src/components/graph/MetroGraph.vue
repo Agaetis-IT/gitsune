@@ -21,6 +21,8 @@ const props = withDefaults(
     fetchPage: FetchPage;
     density?: Density;
     selected?: number | null;
+    /** The commit the selected one is compared with, marked in the graph. */
+    compareRow?: number | null;
     /** Vertical scroll to restore when the graph is shown (in pixels). */
     initialScrollTop?: number;
     /** Lane drawn in full while the others fade. */
@@ -46,6 +48,7 @@ const props = withDefaults(
   {
     density: "compact",
     selected: null,
+    compareRow: null,
     initialScrollTop: 0,
     highlightLane: null,
     matches: () => [],
@@ -264,6 +267,7 @@ function render() {
     theme,
     getRow: (row) => cache.getRow(row),
     selectedRow: props.selected,
+    compareRow: props.compareRow,
     hoverRow: hoverRow.value,
     headRow: props.headRow,
     initials: props.initials,
@@ -616,6 +620,7 @@ watch(
 watch(
   () => [
     props.selected,
+    props.compareRow,
     props.highlightLane,
     props.matches,
     props.wip,

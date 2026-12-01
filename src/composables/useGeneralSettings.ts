@@ -1,5 +1,5 @@
 import { ref } from "vue";
-import { isAutoFetchChoice } from "@/lib/autoFetch";
+import { DEFAULT_AUTO_FETCH_MINUTES, isAutoFetchChoice } from "@/lib/autoFetch";
 
 const RESTORE_KEY = "gitsune:restore-tabs";
 const TICKET_KEY = "gitsune:ticket-prefill";
@@ -36,14 +36,17 @@ function writeFlag(key: string, value: boolean): void {
 const restoreTabs = ref(readFlag(RESTORE_KEY));
 function readMinutes(): number {
   try {
-    const value = Number(localStorage.getItem(FETCH_KEY));
-    return isAutoFetchChoice(value) ? value : 0;
+    const raw = localStorage.getItem(FETCH_KEY);
+    // Never chosen: the default. A choice, "Never" included, is kept.
+    if (raw === null) return DEFAULT_AUTO_FETCH_MINUTES;
+    const value = Number(raw);
+    return isAutoFetchChoice(value) ? value : DEFAULT_AUTO_FETCH_MINUTES;
   } catch {
-    return 0;
+    return DEFAULT_AUTO_FETCH_MINUTES;
   }
 }
 
-/** Minutes between the automatic fetches; 0 (the default) switches them off. */
+/** Minutes between the automatic fetches (5 until chosen); 0 switches them off. */
 const autoFetchMinutes = ref(readMinutes());
 /** An empty commit box starts with the ticket of the branch (on unless switched off). */
 const ticketPrefill = ref(readFlag(TICKET_KEY));

@@ -10,6 +10,7 @@ import {
   type DeletedBranch,
   type DeletedTag,
   type DifftoolTarget,
+  type FileHistoryEntry,
   type DirtyStrategy,
   type FileChange,
   type FileDiff,
@@ -58,6 +59,12 @@ import { ticketFromBranch, ticketPrefix, ticketUrl } from "@/lib/tickets";
 import { createSessionStore, type Session, type SessionStore } from "@/lib/session";
 
 /** Result of the commit search of a tab. */
+/**
+ * What the search box looks in: the messages, authors and ids (`messages`), or the content of
+ * the diffs, as plain text (`content`, `git log -S`) or as a regular expression (`regex`, `-G`).
+ */
+export type SearchMode = "messages" | "content" | "regex";
+
 export interface SearchState {
   query: string;
   /** Matching rows, newest first. */
@@ -232,6 +239,18 @@ export interface RepoTab {
    * of one commit against its parent.
    */
   compareBase: GraphRow | null;
+  /** The commits that changed one file, shown in a panel; `null` when the panel is closed. */
+  fileHistory: {
+    path: string;
+    entries: FileHistoryEntry[];
+    truncated: boolean;
+    loading: boolean;
+    error: string;
+  } | null;
+  /** A file to open once this commit is selected (from the history of a file). */
+  pendingFile: { commitId: string; file: FileChange } | null;
+  /** `selectedCommit` is compared with the working tree as it is now (staged or not). */
+  compareWorktree: boolean;
   /** Vertical scroll of the graph, restored when coming back to the tab. */
   scrollTop: number;
   /** Incremented for each graph request so late answers can be ignored. */
@@ -246,6 +265,7 @@ export interface RepoTab {
   /** Lane drawn in full while the others fade; `null` for no highlight. */
   highlightLane: number | null;
   search: SearchState;
+  searchMode: SearchMode;
   /** The commit at the top of the view and how far it is scrolled, to keep the place on refresh. */
   topAnchor: { id: string; offset: number } | null;
   /** Where to put the view when the graph is replaced by a refresh; `null` goes back to the top. */
@@ -438,7 +458,8 @@ export function createWorkspace(
       ]);
       if (request !== tab.request) return;
 
-      const wanted = [selectedId, top?.id].filter((id): id is string => !!id);
+      const baseId = tab.compareBase?.id ?? null;
+      const wanted = [selectedId, top?.id, baseId].filter((id): id is string => !!id);
       const found = wanted.length > 0 ? await backend.locate(tab.id, wanted) : [];
       if (request !== tab.request) return;
       const rowOf = (id: string | null | undefined): number | null => {
@@ -466,6 +487,13 @@ export function createWorkspace(
       if (selectedRow !== null && fresh?.id === selectedId) {
         tab.selected = selectedRow;
         tab.selectedCommit = fresh;
+        // The commit compared with moved too; gone from the graph, the comparison ends.
+        const baseRow = rowOf(baseId);
+        if (tab.compareBase && baseRow !== null) {
+          tab.compareBase = { ...tab.compareBase, row: baseRow };
+        } else if (tab.compareBase) {
+          endCompare(tab);
+        }
       } else if (tab.selected !== null) {
         clearSelection(tab); // the commit is gone from the graph (or was never known)
       }
@@ -715,6 +743,9 @@ export function createWorkspace(
 
   const stage = (tab: RepoTab, paths: string[]) =>
     writeStatus(tab, () => backend.stage(tab.id, paths));
+  /** Ignores files from now on: `pattern` is added to the `.gitignore` of the root. */
+  const addToGitignore = (tab: RepoTab, pattern: string) =>
+    writeStatus(tab, () => backend.addToGitignore(tab.id, pattern));
   const unstage = (tab: RepoTab, paths: string[]) =>
     writeStatus(tab, () => backend.unstage(tab.id, paths));
   const stageHunk = (tab: RepoTab, path: string, hunkId: string) =>
@@ -1757,6 +1788,45 @@ export function createWorkspace(
     }
   }
 
+  /** Folds the staged changes into an older commit of the branch, with an Undo. */
+  async function fixupInto(tab: RepoTab, target: { id: string; label: string }): Promise<void> {
+    const result = await write(tab, () => backend.fixupInto(tab.id, target.id));
+    if (!result) {
+      void refreshStatus(tab, true);
+      const failure = tab.writeError;
+      if (failure && INLINE_ERRORS.includes(failure.kind)) notify("error", failure.message);
+      return;
+    }
+    applyStatus(tab, result.status, true);
+    if (result.outcome === "conflicts" || result.outcome === "stopped") {
+      tab.rebaseBefore = result.before;
+      notify(
+        "error",
+        "Folding the changes stopped on conflicts: resolve them, then continue (or abort).",
+      );
+      if (result.outcome === "conflicts") openResolver(tab);
+      return;
+    }
+    notify("info", `Folded the staged changes into ${target.label}.`, {
+      label: "Undo",
+      run: async () => {
+        // Back to just after the fixup commit, then that commit taken back: the changes are
+        // staged again, as before.
+        const replayed = await write(tab, () =>
+          backend.undoReplay(tab.id, result.before, result.after),
+        );
+        if (!replayed) return;
+        const status = await write(tab, () =>
+          backend.undoCommit(tab.id, result.original, result.before),
+        );
+        if (status) {
+          applyStatus(tab, status, true);
+          notify("info", "Fixup undone: the changes are staged again.");
+        }
+      },
+    });
+  }
+
   async function skipOperation(tab: RepoTab): Promise<void> {
     const status = await write(tab, () => backend.skipOperation(tab.id));
     if (!status) {
@@ -1888,6 +1958,9 @@ export function createWorkspace(
         selected: null,
         selectedCommit: null,
         compareBase: null,
+        compareWorktree: false,
+        fileHistory: null,
+        pendingFile: null,
         scrollTop: 0,
         request: 0,
         detail: null,
@@ -1897,6 +1970,7 @@ export function createWorkspace(
         openFile: null,
         highlightLane: null,
         search: emptySearch(0),
+        searchMode: "messages",
         topAnchor: null,
         anchor: null,
         refreshing: false,
@@ -2279,6 +2353,7 @@ export function createWorkspace(
     tab.selected = null;
     tab.selectedCommit = null;
     tab.compareBase = null;
+    tab.compareWorktree = false;
     tab.detail = null;
     tab.detailLoading = false;
     tab.detailError = "";
@@ -2293,9 +2368,19 @@ export function createWorkspace(
     tab.detailError = "";
     try {
       const base = tab.compareBase;
-      const detail = base
-        ? await backend.compareDetail(tab.id, base.id, commitId)
-        : await backend.commitDetail(tab.id, commitId);
+      let detail: CommitDetail;
+      if (tab.compareWorktree) {
+        // The commit itself for the header, the files as they differ from the working tree.
+        const [commit, files] = await Promise.all([
+          backend.commitDetail(tab.id, commitId),
+          backend.worktreeCompareFiles(tab.id, commitId),
+        ]);
+        detail = { ...commit, files, filesTruncated: false };
+      } else if (base) {
+        detail = await backend.compareDetail(tab.id, base.id, commitId);
+      } else {
+        detail = await backend.commitDetail(tab.id, commitId);
+      }
       if (request === tab.detailRequest) tab.detail = detail;
     } catch (error) {
       if (request === tab.detailRequest) tab.detailError = message(error);
@@ -2320,6 +2405,10 @@ export function createWorkspace(
       tab.selectedCommit = commit;
       void loadDetail(tab, commit.id);
     }
+    if (commit && tab.pendingFile?.commitId === commit.id) {
+      tab.openFile = tab.pendingFile.file;
+      tab.pendingFile = null;
+    }
   }
 
   /**
@@ -2330,7 +2419,12 @@ export function createWorkspace(
   function compare(tab: RepoTab, commit: GraphRow): void {
     const current = tab.selectedCommit;
     if (!current || current.id === commit.id) return select(tab, commit.row, commit);
-    const [base, target] = commit.time < current.time ? [commit, current] : [current, commit];
+    compareRows(tab, current, commit);
+  }
+
+  /** Compares two commits, the older one as the old side. */
+  function compareRows(tab: RepoTab, first: GraphRow, second: GraphRow): void {
+    const [base, target] = second.time < first.time ? [second, first] : [first, second];
     tab.wip = false;
     tab.workDiff = null;
     clearSelection(tab);
@@ -2340,11 +2434,87 @@ export function createWorkspace(
     void loadDetail(tab, target.id);
   }
 
+  /** The row of each commit in the current graph, `null` when one is not in it. */
+  async function rowsOf(tab: RepoTab, ids: string[]): Promise<Array<GraphRow | null>> {
+    const source = tab.source;
+    if (!source) return ids.map(() => null);
+    const found = await backend.locate(tab.id, ids);
+    return Promise.all(
+      found.map(async (row, index) => {
+        if (row === null) return null;
+        const data = (await source.fetchPage(row, 1)).rows[0];
+        return data?.id === ids[index] ? data : null;
+      }),
+    );
+  }
+
+  /** Compares two commits given by id (from a branch label, for example). */
+  async function compareIds(tab: RepoTab, firstId: string, secondId: string): Promise<void> {
+    if (firstId === secondId) {
+      notify("info", "Both point at the same commit: there is nothing to compare.");
+      return;
+    }
+    const [first, second] = await rowsOf(tab, [firstId, secondId]);
+    if (!first || !second) {
+      notify("error", "One of the commits is not in the graph (a hidden branch?).");
+      return;
+    }
+    compareRows(tab, first, second);
+  }
+
+  /** Compares a commit with the working tree: what changed since that commit, staged or not. */
+  function compareWithWorktree(tab: RepoTab, commit: GraphRow): void {
+    tab.wip = false;
+    tab.workDiff = null;
+    clearSelection(tab);
+    tab.selected = commit.row;
+    tab.selectedCommit = commit;
+    tab.compareWorktree = true;
+    void loadDetail(tab, commit.id);
+  }
+
+  /** Opens the panel with the commits that changed `path`. */
+  async function openFileHistory(tab: RepoTab, path: string): Promise<void> {
+    tab.fileHistory = { path, entries: [], truncated: false, loading: true, error: "" };
+    try {
+      const history = await backend.fileHistory(tab.id, path);
+      if (tab.fileHistory?.path !== path) return;
+      tab.fileHistory = { ...tab.fileHistory, ...history, loading: false };
+    } catch (error) {
+      if (tab.fileHistory?.path === path) {
+        tab.fileHistory = { ...tab.fileHistory, loading: false, error: message(error) };
+      }
+    }
+  }
+
+  const closeFileHistory = (tab: RepoTab): void => {
+    tab.fileHistory = null;
+  };
+
+  /**
+   * Remembers to open the diff of a file of the history once its commit is selected (the
+   * graph selects it when it is revealed).
+   */
+  function openFileAt(tab: RepoTab, entry: FileHistoryEntry): void {
+    const file: FileChange = {
+      path: entry.path,
+      oldPath: entry.oldPath,
+      status: entry.status,
+      additions: null,
+      deletions: null,
+      binary: false,
+    };
+    // The diff of the commit alone, not of a comparison it may be part of.
+    if (tab.compareBase || tab.compareWorktree) endCompare(tab);
+    tab.pendingFile = { commitId: entry.id, file };
+  }
+
   /** Leaves the comparison and shows the commit alone again. */
   function endCompare(tab: RepoTab): void {
     const target = tab.selectedCommit;
-    if (tab.compareBase && target) {
+    if ((tab.compareBase || tab.compareWorktree) && target) {
       tab.compareBase = null;
+      tab.compareWorktree = false;
       tab.openFile = null;
       void loadDetail(tab, target.id);
     }
@@ -2359,7 +2529,15 @@ export function createWorkspace(
     }
     tab.search = { ...tab.search, query, loading: true, error: "", request };
     try {
-      const result = await backend.search(tab.id, query, MAX_SEARCH_RESULTS);
+      const result =
+        tab.searchMode === "messages"
+          ? await backend.search(tab.id, query, MAX_SEARCH_RESULTS)
+          : await backend.searchContent(
+              tab.id,
+              query,
+              tab.searchMode === "regex",
+              MAX_SEARCH_RESULTS,
+            );
       if (request !== tab.search.request) return;
       tab.search = {
         query,
@@ -2374,6 +2552,13 @@ export function createWorkspace(
       if (request !== tab.search.request) return;
       tab.search = { ...emptySearch(request), query, error: message(error) };
     }
+  }
+
+  /** Changes what the search looks in, and searches again for the same text. */
+  async function setSearchMode(tab: RepoTab, mode: SearchMode): Promise<void> {
+    if (tab.searchMode === mode) return;
+    tab.searchMode = mode;
+    if (tab.search.query.trim()) await search(tab, tab.search.query);
   }
 
   /** Moves to the next (or previous) match; returns its row, `null` when there is none. */
@@ -2411,6 +2596,9 @@ export function createWorkspace(
   /** Diff of the open file of the selected commit. */
   function fileDiff(tab: RepoTab, force = false): Promise<FileDiff> {
     if (!tab.selectedCommit || !tab.openFile) return Promise.reject(new Error("no file selected"));
+    if (tab.compareWorktree) {
+      return backend.worktreeCompareDiff(tab.id, tab.selectedCommit.id, tab.openFile, force);
+    }
     if (tab.compareBase) {
       return backend.compareFileDiff(
         tab.id,
@@ -2879,12 +3067,19 @@ export function createWorkspace(
     toggleKind,
     select,
     compare,
+    compareIds,
+    compareWithWorktree,
+    openFileHistory,
+    closeFileHistory,
+    openFileAt,
+    fixupInto,
     endCompare,
     openFile,
     fileDiff,
     search,
     stepMatch,
     clearSearch,
+    setSearchMode,
     toggleHighlight,
     clearHighlight,
     hideBranch,
@@ -2895,6 +3090,7 @@ export function createWorkspace(
     openInEditor,
     openInTerminal,
     openDifftool,
+    addToGitignore,
   };
 }
 

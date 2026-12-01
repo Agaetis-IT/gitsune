@@ -693,3 +693,96 @@ fn a_hunk_with_a_line_without_ending_is_refused_for_lines() {
     let (id, add) = line_index(&ctx, "f.txt", Area::Unstaged, LineKind::Add, "d");
     assert!(stage_lines(&ctx, "f.txt", &id, &[add]).is_err());
 }
+
+#[test]
+fn a_commit_compared_with_the_working_tree_sees_staged_and_unstaged_changes() {
+    use super::compare_worktree::{worktree_compare_diff, worktree_compare_files};
+    let tmp = repo_with(&[("a.txt", "one\n"), ("b.txt", "bee\n")]);
+    let dir = tmp.path();
+    let first = text_out(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    write(dir, "a.txt", "one\ntwo\n");
+    write(dir, "c.txt", "staged\n");
+    git(dir, &["add", "c.txt"]);
+    fs::remove_file(dir.join("b.txt")).unwrap();
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+
+    let files = worktree_compare_files(&ctx, &first).unwrap();
+    let summary: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.status)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("a.txt", ChangeStatus::Modified),
+            ("b.txt", ChangeStatus::Deleted),
+            ("c.txt", ChangeStatus::Added),
+        ]
+    );
+    let diff = worktree_compare_diff(&ctx, &first, "a.txt", None, false).unwrap();
+    assert_eq!((diff.additions, diff.deletions), (1, 0));
+    let gone = worktree_compare_diff(&ctx, &first, "b.txt", None, false).unwrap();
+    assert_eq!(gone.status, ChangeStatus::Deleted);
+}
+
+#[test]
+fn the_history_of_a_file_follows_its_renames() {
+    use super::file_history::file_history;
+    let tmp = repo_with(&[("old.txt", &numbered(20)), ("other.txt", "x\n")]);
+    let dir = tmp.path();
+    git(dir, &["mv", "old.txt", "new.txt"]);
+    git(dir, &["commit", "-q", "-m", "Rename"]);
+    write(dir, "other.txt", "y\n");
+    git(dir, &["commit", "-qam", "Unrelated"]);
+    write(dir, "new.txt", replace_line(&numbered(20), 3, "edited"));
+    git(dir, &["commit", "-qam", "Edit"]);
+    let stores = RepoStores::default();
+
+    let history = file_history(&ctx(&tmp, &stores), "new.txt").unwrap();
+    let summary: Vec<_> = history
+        .entries
+        .iter()
+        .map(|e| (e.summary.as_str(), e.path.as_str(), e.status))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("Edit", "new.txt", ChangeStatus::Modified),
+            ("Rename", "new.txt", ChangeStatus::Renamed),
+            ("first", "old.txt", ChangeStatus::Added),
+        ]
+    );
+    assert!(!history.truncated);
+}
+
+#[test]
+fn content_search_finds_the_commits_that_add_or_remove_a_text() {
+    use super::content_search::commits_changing;
+    let tmp = repo_with(&[("a.txt", "alpha\n")]);
+    let dir = tmp.path();
+    let first = text_out(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    write(dir, "a.txt", "alpha\nneedle_42\n");
+    git(dir, &["commit", "-qam", "Add the needle"]);
+    let added = text_out(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    write(dir, "a.txt", "alpha\n");
+    git(dir, &["commit", "-qam", "Remove it"]);
+    let removed = text_out(dir, &["rev-parse", "HEAD"]).trim().to_string();
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+
+    assert_eq!(
+        commits_changing(&ctx, "needle_42", false, 100).unwrap(),
+        [removed.clone(), added.clone()]
+    );
+    assert_eq!(
+        commits_changing(&ctx, "needle_[0-9]+", true, 100).unwrap(),
+        [removed, added]
+    );
+    assert_eq!(
+        commits_changing(&ctx, "alpha", false, 100).unwrap(),
+        [first]
+    );
+    assert!(
+        commits_changing(&ctx, "nowhere", false, 100)
+            .unwrap()
+            .is_empty()
+    );
+}

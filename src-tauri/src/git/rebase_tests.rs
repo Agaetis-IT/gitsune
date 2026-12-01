@@ -746,3 +746,61 @@ fn a_squash_message_survives_a_stop_on_a_conflict_in_the_group() {
         vec!["Both changes, one commit"]
     );
 }
+
+#[test]
+fn fixup_folds_the_staged_changes_into_an_older_commit() {
+    let tmp = repo_with(&[("base.txt", "base\n")]);
+    let dir = tmp.path();
+    let target = commit_file(dir, "a.txt", "one\n", "Add a");
+    commit_file(dir, "b.txt", "bee\n", "Add b");
+    write(dir, "a.txt", "one\ntwo\n");
+    git(dir, &["add", "a.txt"]);
+    write(dir, "b.txt", "bee, not staged\n");
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+    let original = text(dir, &["rev-parse", "HEAD"]);
+
+    let result = fixup_into(&ctx, &target).unwrap();
+    assert_eq!(result.rebase.outcome, RebaseOutcome::Done);
+    assert_eq!(result.original, original);
+    assert_eq!(subjects(dir, "HEAD~2..HEAD"), ["Add a", "Add b"]);
+    // The change is now part of "Add a", and the unstaged one is back in the working tree.
+    assert_eq!(text(dir, &["show", "HEAD~1:a.txt"]), "one\ntwo");
+    assert_eq!(
+        fs::read_to_string(dir.join("b.txt")).unwrap(),
+        "bee, not staged\n"
+    );
+    assert!(result.rebase.status.staged.is_empty());
+
+    // Undo: back to just after the fixup commit.
+    undo_replay(&ctx, &result.rebase.before, &result.rebase.after).unwrap();
+    assert_eq!(subjects(dir, "HEAD~1..HEAD"), ["fixup! Add a"]);
+}
+
+#[test]
+fn fixup_is_refused_when_it_makes_no_sense() {
+    let tmp = repo_with(&[("base.txt", "base\n")]);
+    let dir = tmp.path();
+    let root = text(dir, &["rev-parse", "HEAD"]);
+    let target = commit_file(dir, "a.txt", "one\n", "Add a");
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+
+    let nothing_staged = fixup_into(&ctx, &target).unwrap_err();
+    assert!(nothing_staged.message.contains("Stage"));
+    write(dir, "a.txt", "two\n");
+    git(dir, &["add", "a.txt"]);
+    assert!(
+        fixup_into(&ctx, &target)
+            .unwrap_err()
+            .message
+            .contains("Amend")
+    );
+    assert!(
+        fixup_into(&ctx, &root)
+            .unwrap_err()
+            .message
+            .contains("first commit")
+    );
+    assert!(fixup_into(&ctx, "--force").is_err());
+}

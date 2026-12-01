@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useFileMenu } from "@/composables/useFileMenu";
 import { type RepoTab, useWorkspace } from "@/composables/useWorkspace";
 import type { Area, FileState, StatusEntry } from "@/lib/api";
+import { addCoAuthor } from "@/lib/coAuthors";
 
 const props = defineProps<{ tab: RepoTab }>();
 const workspace = useWorkspace();
@@ -111,6 +112,16 @@ const body = computed({
   get: () => props.tab.draft.body,
   set: (value: string) => workspace.updateDraft(props.tab, { body: value }),
 });
+
+/** People who can be credited: the authors of the repository who have an address. */
+const coAuthors = computed(() => props.tab.authors.filter((author) => author.email !== ""));
+
+function onCoAuthor(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  const author = coAuthors.value[Number(select.value)];
+  select.value = "";
+  if (author) body.value = addCoAuthor(body.value, author);
+}
 
 const stagedCount = computed(() => props.tab.status?.staged.length ?? 0);
 const canCommit = computed(
@@ -212,7 +223,7 @@ function onMessageKeydown(event: KeyboardEvent) {
               class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left"
               :title="entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path"
               @click="workspace.openWorkDiff(tab, entry, section.area)"
-              @contextmenu="openFileMenu(entry.path, $event)"
+              @contextmenu="openFileMenu(entry.path, $event, entry.state === 'untracked')"
             >
               <span
                 class="w-4 shrink-0 text-center text-xs font-bold"
@@ -317,6 +328,19 @@ function onMessageKeydown(event: KeyboardEvent) {
         :disabled="tab.busy"
         @keydown="onMessageKeydown"
       />
+      <select
+        v-if="coAuthors.length > 0"
+        class="border-input bg-background text-muted-foreground h-7 w-full rounded-md border px-2 text-xs"
+        aria-label="Add a co-author"
+        title="Adds a Co-authored-by line to the description"
+        :disabled="tab.busy"
+        @change="onCoAuthor"
+      >
+        <option value="">Add a co-author…</option>
+        <option v-for="(author, index) in coAuthors" :key="author.name" :value="index">
+          {{ author.name }} &lt;{{ author.email }}&gt;
+        </option>
+      </select>
       <label class="flex items-center gap-2 text-xs">
         <input
           type="checkbox"

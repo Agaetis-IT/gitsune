@@ -163,12 +163,14 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
       behindTotal: 0,
       updates: [] as Array<{ branch: string; upstream: string; newCommits: number }>,
     })),
-    authors: vi.fn(async () => [] as Array<{ name: string; count: number }>),
+    authors: vi.fn(async () => [] as Array<{ name: string; email: string; count: number }>),
     commitsBetween: vi.fn(async () => [] as Array<{ id: string; summary: string }>),
     close: vi.fn(async () => {}),
     status: async () => cleanStatus(),
     workingDiff: async () => diffFor("wip", FILE, false),
     stage: async () => cleanStatus(),
+    addToGitignore: vi.fn(async () => cleanStatus()),
+    fileHistory: vi.fn(async () => ({ entries: [], truncated: false })),
     unstage: async () => cleanStatus(),
     stageHunk: async () => cleanStatus(),
     stageLines: async () => cleanStatus(),
@@ -265,6 +267,13 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
       before: "b".repeat(40),
       after: "a".repeat(40),
     }),
+    fixupInto: vi.fn(async () => ({
+      status: cleanStatus(),
+      outcome: "done" as const,
+      before: "f".repeat(40),
+      after: "a".repeat(40),
+      original: "c".repeat(40),
+    })),
     skipOperation: async () => cleanStatus(),
     statusHint: async () => ({ lastMs: 20, untrackedCache: false, canSpeedUp: false }),
     speedUpStatus: async () => ({ lastMs: 10, untrackedCache: true, canSpeedUp: false }),
@@ -291,8 +300,11 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
     locate: async (_repoId, ids) => ids.map(() => null),
     onRepoChanged: async () => () => {},
     search: async (_repoId, query) => searchFor(query),
+    searchContent: vi.fn(async (_repoId, text) => searchFor(text)),
     fileDiff: async (_repoId, id, file, force) => diffFor(id, file, force),
     compareFileDiff: async (_repoId, _base, id, file, force) => diffFor(id, file, force),
+    worktreeCompareFiles: async () => [FILE],
+    worktreeCompareDiff: async (_repoId, id, file, force) => diffFor(id, file, force),
     graph: async (id, hidden) => {
       graphCalls.push({ id, hidden });
       const source: GraphSource = {
@@ -821,6 +833,110 @@ describe("commit details and open file", () => {
     workspace.compare(tab, older);
     workspace.select(tab, 9); // another commit leaves the comparison
     expect(tab.compareBase).toBeNull();
+  });
+
+  it("compares a commit with the working tree", async () => {
+    const worktreeCompareDiff = vi.fn(
+      async (_r: string, id: string, file: FileChange, force: boolean) => diffFor(id, file, force),
+    );
+    const { workspace } = setup({ worktreeCompareDiff });
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+
+    workspace.compareWithWorktree(tab, commitRow(4));
+    expect(tab.compareWorktree).toBe(true);
+    await vi.waitFor(() => expect(tab.detail?.files).toEqual([FILE]));
+    expect(tab.detail?.id).toBe("id-4");
+    workspace.openFile(tab, FILE);
+    await workspace.fileDiff(tab);
+    expect(worktreeCompareDiff).toHaveBeenCalledWith("/fake/a", "id-4", FILE, false);
+
+    workspace.endCompare(tab);
+    expect(tab.compareWorktree).toBe(false);
+  });
+
+  it("says why two ids cannot be compared", async () => {
+    const { workspace } = setup();
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+    await workspace.compareIds(tab, "id-1", "id-1");
+    expect(lastOf(workspace.notices.value)?.text).toContain("same commit");
+    await workspace.compareIds(tab, "id-1", "id-2"); // the fake graph locates nothing
+    expect(lastOf(workspace.notices.value)?.text).toContain("not in the graph");
+    expect(tab.compareBase).toBeNull();
+  });
+
+  it("lists the history of a file and opens its diff once the commit is selected", async () => {
+    const entry = {
+      id: "id-6",
+      summary: "commit 6",
+      author: "Sam Sample",
+      time: 1_600_000_000,
+      path: "src/now.ts",
+      oldPath: "src/before.ts",
+      status: "renamed" as const,
+    };
+    const { workspace } = setup({
+      fileHistory: vi.fn(async () => ({ entries: [entry], truncated: false })),
+    });
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+
+    await workspace.openFileHistory(tab, "src/now.ts");
+    expect(tab.fileHistory?.entries).toEqual([entry]);
+    expect(tab.fileHistory?.loading).toBe(false);
+
+    workspace.openFileAt(tab, entry);
+    expect(tab.openFile).toBeNull(); // not before the commit is selected
+    workspace.select(tab, 6);
+    workspace.select(tab, 6, commitRow(6));
+    expect(tab.openFile).toMatchObject({ path: "src/now.ts", oldPath: "src/before.ts" });
+    expect(tab.pendingFile).toBeNull();
+
+    workspace.closeFileHistory(tab);
+    expect(tab.fileHistory).toBeNull();
+  });
+
+  it("searches the content of the changes in the content modes", async () => {
+    const { workspace, backend } = setup();
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+
+    await workspace.search(tab, "3");
+    expect(backend.searchContent).not.toHaveBeenCalled();
+    await workspace.setSearchMode(tab, "regex"); // searches again for the same text
+    expect(backend.searchContent).toHaveBeenLastCalledWith(
+      "/fake/a",
+      "3",
+      true,
+      expect.any(Number),
+    );
+    expect(tab.search.total).toBe(3);
+    await workspace.setSearchMode(tab, "content");
+    expect(backend.searchContent).toHaveBeenLastCalledWith(
+      "/fake/a",
+      "3",
+      false,
+      expect.any(Number),
+    );
+    workspace.clearSearch(tab);
+    expect(tab.searchMode).toBe("content"); // the mode is kept for the next search
+  });
+
+  it("folds the staged changes into a commit and undoes it in two steps", async () => {
+    const undoReplay = vi.fn(async () => cleanStatus());
+    const undoCommit = vi.fn(async () => cleanStatus());
+    const { workspace, backend } = setup({ undoReplay, undoCommit });
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+
+    await workspace.fixupInto(tab, { id: "id-4", label: "id-4" });
+    expect(backend.fixupInto).toHaveBeenCalledWith("/fake/a", "id-4");
+    const notice = lastOf(workspace.notices.value);
+    expect(notice?.text).toContain("Folded");
+    await notice?.action?.run();
+    expect(undoReplay).toHaveBeenCalledWith("/fake/a", "f".repeat(40), "a".repeat(40));
+    expect(undoCommit).toHaveBeenCalledWith("/fake/a", "c".repeat(40), "f".repeat(40));
   });
 
   it("drops the selection when the graph is rebuilt", async () => {
@@ -3532,8 +3648,8 @@ describe("opening things outside the application", () => {
   it("loads the authors and focuses on one of them, whatever the spelling", async () => {
     const { workspace } = setup({
       authors: async () => [
-        { name: "Éloïse Martin", count: 5 },
-        { name: "Sam Sample", count: 2 },
+        { name: "Éloïse Martin", email: "eloise@example.com", count: 5 },
+        { name: "Sam Sample", email: "sam@example.com", count: 2 },
       ],
     });
     await workspace.openPath("/fake/alpha");

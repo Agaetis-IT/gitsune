@@ -198,9 +198,9 @@ export function createDemoRemote(hooks: Hooks) {
       updates: [{ branch: "main", upstream: "origin/main", newCommits: 3 }],
     }),
     authors: async () => [
-      { name: "Dan Testuser", count: 40 },
-      { name: "Eve Example", count: 12 },
-      { name: "Sam Sample", count: 7 },
+      { name: "Dan Testuser", email: "dan@example.com", count: 40 },
+      { name: "Eve Example", email: "eve@example.com", count: 12 },
+      { name: "Sam Sample", email: "sam@example.com", count: 7 },
     ],
     commitsBetween: async () => [
       { id: "a".repeat(40), summary: "Add the search overlay" },

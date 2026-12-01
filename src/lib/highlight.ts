@@ -1,5 +1,6 @@
 import hljs from "highlight.js/lib/core";
 import type { LanguageFn } from "highlight.js";
+import type { DiffHunk } from "./api";
 
 type Loader = () => Promise<{ default: LanguageFn }>;
 
@@ -325,6 +326,18 @@ export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** Registers a language the first time it is needed; `false` if it cannot be loaded. */
+async function loadLanguage(language: string): Promise<boolean> {
+  try {
+    if (!hljs.getLanguage(language)) {
+      hljs.registerLanguage(language, (await LANGUAGES[language]()).default);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Turns one line of code into HTML (every character of the input is escaped). */
 export type LineHighlighter = (line: string) => string;
 
@@ -335,13 +348,70 @@ export type LineHighlighter = (line: string) => string;
  */
 export async function highlighterFor(path: string): Promise<LineHighlighter | null> {
   const language = languageForPath(path);
-  if (!language) return null;
-  try {
-    if (!hljs.getLanguage(language)) {
-      hljs.registerLanguage(language, (await LANGUAGES[language]()).default);
-    }
-  } catch {
-    return null;
-  }
+  if (!language || !(await loadLanguage(language))) return null;
   return (line) => hljs.highlight(line, { language, ignoreIllegals: true }).value;
+}
+
+/** Turns lines of code, read together, into one piece of HTML per line (all escaped). */
+export type BlockHighlighter = (lines: readonly string[]) => string[];
+
+/**
+ * Cuts highlighted HTML at its line breaks. A token that spans lines (a block comment, a
+ * template string) is closed at the end of each line and opened again on the next, so every
+ * line is valid HTML on its own.
+ */
+export function splitHighlighted(html: string): string[] {
+  const lines: string[] = [];
+  const open: string[] = [];
+  let current = "";
+  for (const [token] of html.matchAll(/<span[^>]*>|<\/span>|\n|[^<\n]+/g)) {
+    if (token === "\n") {
+      lines.push(current + "</span>".repeat(open.length));
+      current = open.join("");
+    } else if (token === "</span>") {
+      open.pop();
+      current += token;
+    } else {
+      if (token.startsWith("<span")) open.push(token);
+      current += token;
+    }
+  }
+  lines.push(current + "</span>".repeat(open.length));
+  return lines;
+}
+
+/**
+ * Highlighter that reads lines together, so tokens spanning several lines are recognised (as
+ * far as the lines given go: a hunk that starts inside a comment cannot know it). `null` when
+ * the language is unknown or fails to load.
+ */
+export async function blockHighlighterFor(path: string): Promise<BlockHighlighter | null> {
+  const language = languageForPath(path);
+  if (!language || !(await loadLanguage(language))) return null;
+  return (lines) => {
+    if (lines.length === 0) return [];
+    const html = hljs.highlight(lines.join("\n"), { language, ignoreIllegals: true }).value;
+    const split = splitHighlighted(html);
+    // Never expected; if it happens, plain text is better than a shifted picture.
+    return split.length === lines.length ? split : lines.map(escapeHtml);
+  };
+}
+
+/**
+ * The HTML of every line of a diff, read side by side: the old side (context and removed lines)
+ * and the new side (context and added lines) of each hunk are highlighted as blocks. Keys are
+ * `o<old line number>` and `n<new line number>`.
+ */
+export function highlightHunks(
+  hunks: readonly DiffHunk[],
+  highlight: BlockHighlighter,
+): Map<string, string> {
+  const html = new Map<string, string>();
+  for (const hunk of hunks) {
+    const old = hunk.lines.filter((line) => line.kind !== "add");
+    const now = hunk.lines.filter((line) => line.kind !== "delete");
+    highlight(old.map((line) => line.text)).forEach((h, i) => html.set(`o${old[i].oldNo}`, h));
+    highlight(now.map((line) => line.text)).forEach((h, i) => html.set(`n${now[i].newNo}`, h));
+  }
+  return html;
 }

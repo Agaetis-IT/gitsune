@@ -10,6 +10,8 @@ const props = defineProps<{
   commit: GraphRow | null;
   /** The commit it is compared with (old side); `null` for a commit alone. */
   base: GraphRow | null;
+  /** The commit is compared with the working tree. */
+  worktree?: boolean;
   detail: CommitDetail | null;
   loading: boolean;
   error: string;
@@ -92,7 +94,25 @@ function split(path: string): { dir: string; name: string } {
     </div>
     <template v-else>
       <div
-        v-if="base"
+        v-if="worktree"
+        class="bg-accent mb-3 flex items-start gap-2 rounded border px-2 py-1.5 text-xs"
+        role="status"
+      >
+        <div class="min-w-0 flex-1">
+          <div class="font-medium">Compared with the working tree</div>
+          <div class="text-muted-foreground">
+            What changed since this commit, staged or not (untracked files aside).
+          </div>
+        </div>
+        <button
+          class="text-muted-foreground hover:text-foreground shrink-0 rounded px-1"
+          @click="emit('endCompare')"
+        >
+          Close
+        </button>
+      </div>
+      <div
+        v-else-if="base"
         class="bg-accent mb-3 flex items-start gap-2 rounded border px-2 py-1.5 text-xs"
         role="status"
       >

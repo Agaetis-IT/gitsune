@@ -487,3 +487,137 @@ pub fn rebase(
         after,
     })
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixupResult {
+    /// The rebase that folded the fixup commit into its target; `before` is the fixup commit.
+    #[serde(flatten)]
+    pub rebase: RebaseResult,
+    /// HEAD before the fixup commit was made: undoing goes back there, the changes staged.
+    pub original: String,
+}
+
+/// The list of an autosquash: every commit picked as it is, the fixup commit right after its
+/// target as a `fixup`. `commits` are oldest first and end with the fixup commit.
+fn autosquash_items(commits: &[RebaseCommit], target: &str, fixup: &str) -> Vec<TodoItem> {
+    let item = |action, id: &str| TodoItem {
+        action,
+        id: id.to_string(),
+        message: None,
+    };
+    let mut items = Vec::new();
+    for commit in commits.iter().filter(|c| c.id != fixup) {
+        items.push(item(TodoAction::Pick, &commit.id));
+        if commit.id == target {
+            items.push(item(TodoAction::Fixup, fixup));
+        }
+    }
+    items
+}
+
+/// Folds the staged changes into an older commit of the current branch: `git commit --fixup`,
+/// then a rebase that puts the new commit right after `target` as a `fixup` (what
+/// `rebase --autosquash` does, with the list shown being the one that runs). Unstaged changes are
+/// stashed meanwhile. A conflict leaves the rebase in progress, as for any rebase.
+pub fn fixup_into(ctx: &OpCtx, target: &str) -> Result<FixupResult, GitError> {
+    check_target(target)?;
+    let (original, fixup) = {
+        let _write = ctx.stores.begin_write()?;
+        let status = ctx.status()?;
+        if status.operation.is_some() || !status.conflicted.is_empty() {
+            return Err(GitError::other(
+                "Another operation is waiting to be finished or cancelled: do that first.",
+            ));
+        }
+        if status.detached {
+            return Err(GitError::other(
+                "HEAD is detached: switch to a branch first.",
+            ));
+        }
+        if status.staged.is_empty() {
+            return Err(GitError::other(
+                "Stage the changes to fold into that commit first.",
+            ));
+        }
+        let original = head_id(ctx)?.ok_or_else(|| GitError::other("There is no commit yet."))?;
+        let target = resolve(ctx, target)?;
+        if target == original {
+            return Err(GitError::other(
+                "This is the last commit: use “Amend the last commit” instead.",
+            ));
+        }
+        let ancestor = ctx.runner().run_raw(
+            ctx.workdir,
+            &["merge-base", "--is-ancestor", &target, "HEAD"],
+            RunOptions::background(),
+        )?;
+        if ancestor.code != 0 {
+            return Err(GitError::other("That commit is not on the current branch."));
+        }
+        let parents = ctx.runner().run(
+            ctx.workdir,
+            &["rev-list", "--parents", "-n1", &target],
+            RunOptions::background(),
+        )?;
+        if parents.stdout_text().split_whitespace().count() < 2 {
+            return Err(GitError::other(
+                "The first commit cannot be fixed up: there is nothing before it.",
+            ));
+        }
+        let range = format!("{target}..HEAD");
+        if count(ctx, &["--merges", &range])? > 0 {
+            return Err(GitError::other(
+                "There is a merge after that commit: it cannot be fixed up from here.",
+            ));
+        }
+        let mut env = fallback_identity(ctx);
+        env.push(("GIT_EDITOR".to_string(), "true".to_string()));
+        let fixup_arg = format!("--fixup={target}");
+        let output = ctx.runner().run_raw(
+            ctx.workdir,
+            &["commit", &fixup_arg],
+            RunOptions::with_env(env),
+        )?;
+        if output.code != 0 {
+            return Err(error_from(&output));
+        }
+        let fixup = head_id(ctx)?.ok_or_else(|| GitError::other("HEAD cannot be read."))?;
+        (original, (target, fixup))
+    };
+    let (target, fixup) = fixup;
+    let onto = format!("{target}^");
+    let plan = rebase_plan(ctx, &onto)?;
+    let items = autosquash_items(&plan.commits, &target, &fixup);
+    let mut result = rebase(ctx, &onto, Some(&items), true)?;
+    // Undo first goes back to just after the fixup commit, then takes that commit back.
+    result.before = fixup;
+    Ok(FixupResult {
+        rebase: result,
+        original,
+    })
+}
+
+#[cfg(test)]
+mod fixup_tests {
+    use super::*;
+
+    #[test]
+    fn the_fixup_commit_goes_right_after_its_target() {
+        let commit = |id: &str| RebaseCommit {
+            id: id.to_string(),
+            summary: String::new(),
+        };
+        let commits = [commit("t"), commit("b"), commit("f")];
+        let items = autosquash_items(&commits, "t", "f");
+        let shape: Vec<_> = items.iter().map(|i| (i.action, i.id.as_str())).collect();
+        assert_eq!(
+            shape,
+            [
+                (TodoAction::Pick, "t"),
+                (TodoAction::Fixup, "f"),
+                (TodoAction::Pick, "b"),
+            ]
+        );
+    }
+}

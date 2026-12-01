@@ -10,6 +10,8 @@ import {
   type RebaseResult,
   type TodoItem,
   rebaseOnto,
+  fixupInto,
+  type FixupResult,
   rebasePreview,
   skipOperation,
   type ConflictFile,
@@ -58,6 +60,7 @@ import {
   type DeletedBranch,
   type DeletedTag,
   type DifftoolTarget,
+  type FileHistory,
   type DirtyStrategy,
   checkoutTarget,
   createBranch,
@@ -133,9 +136,14 @@ import {
   unstageLines,
   blameFile,
   unstagePaths,
+  addToGitignore,
+  getFileHistory,
+  searchContent,
   getCommitDetail,
   getCompareDetail,
   getCompareFileDiff,
+  getWorktreeCompareFiles,
+  getWorktreeCompareDiff,
   getFileDiff,
   getGraphMeta,
   type CommitDetail,
@@ -186,6 +194,10 @@ export interface RepoBackend {
   /** Diff of a changed file, for the staged or the unstaged side. */
   workingDiff(repoId: string, entry: StatusEntry, area: Area, force: boolean): Promise<FileDiff>;
   stage(repoId: string, paths: string[]): Promise<WorkingStatus>;
+  /** The commits that changed a file, following its renames. */
+  fileHistory(repoId: string, path: string): Promise<FileHistory>;
+  /** Appends a pattern to the `.gitignore` of the root. */
+  addToGitignore(repoId: string, pattern: string): Promise<WorkingStatus>;
   unstage(repoId: string, paths: string[]): Promise<WorkingStatus>;
   stageHunk(repoId: string, path: string, hunkId: string): Promise<WorkingStatus>;
   /** Stages some lines of a hunk (indices into its lines). */
@@ -274,6 +286,8 @@ export interface RepoBackend {
   cherryPick(repoId: string, commit: string): Promise<CommitOpResult>;
   revert(repoId: string, commit: string): Promise<CommitOpResult>;
   undoReplay(repoId: string, before: string, after: string): Promise<WorkingStatus>;
+  /** Folds the staged changes into the older commit `target` of the current branch. */
+  fixupInto(repoId: string, target: string): Promise<FixupResult>;
   reset(repoId: string, target: string, mode: ResetMode): Promise<ResetResult>;
   /** Moves any local branch; a branch that is not checked out only has its ref moved. */
   resetBranch(
@@ -411,8 +425,19 @@ export interface RepoBackend {
   onActivityChanged(handler: (repoId: string) => void): Promise<() => void>;
   /** Rows of the current graph matching `query` (see `searchCommits`). */
   search(repoId: string, query: string, limit: number): Promise<SearchResult>;
+  /** Rows whose diff adds or removes `text` (or, with `regex`, changes a matching line). */
+  searchContent(repoId: string, text: string, regex: boolean, limit: number): Promise<SearchResult>;
   /** Diff of one file of a commit; `force` allows files over the automatic size limit. */
   fileDiff(repoId: string, commitId: string, file: FileChange, force: boolean): Promise<FileDiff>;
+  /** The files of the working tree that differ from commit `commitId`. */
+  worktreeCompareFiles(repoId: string, commitId: string): Promise<FileChange[]>;
+  /** Diff of one file from commit `commitId` (old side) to the working tree. */
+  worktreeCompareDiff(
+    repoId: string,
+    commitId: string,
+    file: FileChange,
+    force: boolean,
+  ): Promise<FileDiff>;
   /** Diff of one file between commit `baseId` (old side) and commit `commitId`. */
   compareFileDiff(
     repoId: string,
@@ -443,6 +468,8 @@ export const tauriBackend: RepoBackend = {
   workingDiff: (repoId, entry, area, force) =>
     getWorkingDiff(repoId, entry.path, entry.oldPath, area, force),
   stage: stagePaths,
+  addToGitignore,
+  fileHistory: getFileHistory,
   unstage: unstagePaths,
   stageHunk,
   stageLines,
@@ -486,6 +513,7 @@ export const tauriBackend: RepoBackend = {
   speedUpStatus,
   rebasePlan: rebasePreview,
   rebase: rebaseOnto,
+  fixupInto,
   skipOperation,
   mergeInfo: mergePreview,
   merge: mergeIntoCurrent,
@@ -537,12 +565,16 @@ export const tauriBackend: RepoBackend = {
   commitDetail: getCommitDetail,
   compareDetail: getCompareDetail,
   search: searchCommits,
+  searchContent,
   refs: listRefs,
   locate: locateCommits,
   onRepoChanged: (handler) =>
     listen<{ repoId: string }>("repo-changed", (event) => handler(event.payload.repoId)),
   fileDiff: (repoId, commitId, file, force) =>
     getFileDiff(repoId, commitId, file.path, file.oldPath, force),
+  worktreeCompareFiles: getWorktreeCompareFiles,
+  worktreeCompareDiff: (repoId, commitId, file, force) =>
+    getWorktreeCompareDiff(repoId, commitId, file.path, file.oldPath, force),
   compareFileDiff: (repoId, baseId, commitId, file, force) =>
     getCompareFileDiff(repoId, baseId, commitId, file.path, file.oldPath, force),
 };
