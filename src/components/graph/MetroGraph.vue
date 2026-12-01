@@ -76,8 +76,8 @@ const emit = defineEmits<{
   compare: [row: GraphRow];
   /** Double click on a ref label (`ref` set) or on a commit row. */
   activate: [target: { commit: GraphRow; ref: RefInfo | null }];
-  /** The pull request badge of a branch label was clicked. */
-  prClick: [id: number];
+  /** The pull request badge of a branch label was clicked (`x`, `y`: in the window). */
+  prClick: [target: { id: number; x: number; y: number }];
   /** The `+N` label of a commit was clicked: the branches it hides (positions are window coordinates). */
   moreRefs: [
     target: {
@@ -385,7 +385,7 @@ function onClick(event: MouseEvent) {
   );
   if (badge?.badge) {
     emit("laneClick", null);
-    emit("prClick", badge.badge.id);
+    emit("prClick", { id: badge.badge.id, x: event.clientX, y: event.clientY });
     return;
   }
 

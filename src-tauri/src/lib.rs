@@ -27,6 +27,7 @@ pub fn run() {
             commands::azure_sign_in,
             commands::find_pull_request,
             commands::list_pull_requests,
+            commands::pull_request_details,
             commands::default_branch,
             commands::create_pull_request,
             commands::commits_between,
