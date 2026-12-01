@@ -453,6 +453,12 @@ async function revealCommit(id: string) {
   graph.value?.focusRow(row);
 }
 
+/** "Fetch now" from the error of the automatic fetch on a tab. */
+function onTabFetch(id: string) {
+  const tab = entries.value.find((entry) => entry.id === id);
+  if (tab && !("blank" in tab)) void workspace.fetchRemote(tab);
+}
+
 function goToHead() {
   if (headRow.value !== null) graph.value?.focusRow(headRow.value);
 }
@@ -918,6 +924,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
       @close="workspace.closeTab"
       @new="workspace.newTab"
       @reorder="workspace.reorderTab"
+      @fetch="onTabFetch"
     />
 
     <div v-if="active" class="relative flex min-h-0 flex-1">

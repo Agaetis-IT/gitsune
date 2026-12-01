@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { CircleAlert, Plus, X } from "@lucide/vue";
-import { nextTick, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { Button } from "@/components/ui/button";
 import type { TabEntry } from "@/composables/useWorkspace";
 import { landingIndex } from "@/lib/tabOrder";
 
@@ -11,6 +12,8 @@ const emit = defineEmits<{
   new: [];
   /** Move the tab to this index of the tab bar. */
   reorder: [id: string, to: number];
+  /** Fetch the remotes of the repository of this tab by hand. */
+  fetch: [id: string];
 }>();
 
 const items = ref<HTMLElement[]>([]);
@@ -36,8 +39,8 @@ function gapAt(clientX: number): number {
 
 function onPointerDown(id: string, index: number, event: PointerEvent) {
   if (event.button !== 0) return;
-  // The close button keeps its own click.
-  if ((event.target as HTMLElement).closest("[data-close]")) return;
+  // The close button and the fetch error keep their own click.
+  if ((event.target as HTMLElement).closest("[data-close], [data-fetch-error]")) return;
   (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   pressed.value = { id, index, x: event.clientX };
 }
@@ -71,6 +74,49 @@ function onClick(id: string) {
   if (suppressClick) return;
   emit("activate", id);
 }
+
+// ---------- the error of the automatic fetch, shown on click ----------
+
+/** The tab whose fetch error is shown, and where (in the window). */
+const fetchError = ref<{ id: string; message: string; x: number; y: number } | null>(null);
+const fetchErrorBox = ref<HTMLElement>();
+
+function toggleFetchError(id: string, message: string, event: Event) {
+  if (fetchError.value?.id === id) {
+    fetchError.value = null;
+    return;
+  }
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  // Below the icon, kept inside the window (the popup is 20rem wide).
+  const width = 320;
+  const x = Math.max(8, Math.min(box.left, window.innerWidth - width - 8));
+  fetchError.value = { id, message, x, y: box.bottom + 4 };
+}
+
+function fetchNow() {
+  if (!fetchError.value) return;
+  emit("fetch", fetchError.value.id);
+  fetchError.value = null;
+}
+
+function onDocumentPointerDown(event: PointerEvent) {
+  const target = event.target as HTMLElement;
+  if (!fetchError.value || fetchErrorBox.value?.contains(target)) return;
+  // A click on the icon itself toggles the popup.
+  if (target.closest("[data-fetch-error]")) return;
+  fetchError.value = null;
+}
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape") fetchError.value = null;
+}
+onMounted(() => {
+  document.addEventListener("pointerdown", onDocumentPointerDown, true);
+  document.addEventListener("keydown", onDocumentKeydown);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+  document.removeEventListener("keydown", onDocumentKeydown);
+});
 
 // ---------- keyboard: Alt+arrows move the focused tab ----------
 
@@ -120,11 +166,17 @@ async function onKeydown(id: string, index: number, event: KeyboardEvent) {
         <template v-if="!('blank' in entry)">
           <span
             v-if="entry.autoFetchError !== null"
-            class="text-muted-foreground shrink-0"
-            :title="`The last automatic fetch failed:\n${entry.autoFetchError}`"
+            role="button"
+            tabindex="0"
+            data-fetch-error
+            aria-label="The last automatic fetch failed: show why"
+            :aria-expanded="fetchError?.id === entry.id"
+            class="hover:bg-accent hover:text-foreground shrink-0 rounded p-0.5 text-amber-600 dark:text-amber-500"
+            @click.stop="toggleFetchError(entry.id, entry.autoFetchError, $event)"
+            @keydown.enter.stop.prevent="toggleFetchError(entry.id, entry.autoFetchError, $event)"
+            @keydown.space.stop.prevent="toggleFetchError(entry.id, entry.autoFetchError, $event)"
           >
             <CircleAlert class="size-3.5" aria-hidden="true" />
-            <span class="sr-only">The last automatic fetch failed</span>
           </span>
         </template>
         <span
@@ -145,6 +197,25 @@ async function onKeydown(id: string, index: number, event: KeyboardEvent) {
       >
         <Plus class="size-4" />
       </button>
+    </div>
+    <div
+      v-if="fetchError"
+      ref="fetchErrorBox"
+      role="dialog"
+      aria-label="Automatic fetch failed"
+      class="bg-popover text-popover-foreground fixed z-50 w-80 space-y-2 rounded-md border p-3 text-sm shadow-md"
+      :style="{ left: `${fetchError.x}px`, top: `${fetchError.y}px` }"
+    >
+      <p class="font-medium">The last automatic fetch failed</p>
+      <pre
+        class="bg-muted text-muted-foreground max-h-40 overflow-auto rounded p-2 font-mono text-xs whitespace-pre-wrap"
+        >{{ fetchError.message }}</pre>
+      <p class="text-muted-foreground text-xs">
+        It never asks for a password or a passphrase: a fetch by hand can.
+      </p>
+      <div class="flex justify-end">
+        <Button size="sm" @click="fetchNow">Fetch now</Button>
+      </div>
     </div>
   </div>
 </template>
