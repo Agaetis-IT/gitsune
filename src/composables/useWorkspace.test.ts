@@ -2502,7 +2502,44 @@ describe("fetch, pull and push", () => {
       },
     });
     await workspace.push(tab, { remote: "origin" });
-    expect(tab.dialog).toMatchObject({ type: "push", canForce: true, setUpstream: false });
+    expect(tab.dialog).toMatchObject({
+      type: "push",
+      canForce: true,
+      setUpstream: false,
+      rejection: "! [rejected] main -> main (non-fast-forward)",
+      overwritten: null,
+    });
+  });
+
+  it("a force push refused for a stale lease fetches, then shows what it would drop", async () => {
+    const fetch = vi.fn(async () => result());
+    const commitsBetween = vi.fn(async () => [{ id: "c".repeat(40), summary: "Bob's fix" }]);
+    const push = vi.fn(async (_id: string, _op: string, options: { forceWithLease: boolean }) => {
+      if (options.forceWithLease && fetch.mock.calls.length === 0) {
+        throw new GitCommandError(
+          "pushRejected",
+          "To example.invalid:demo/repo.git\n ! [rejected]        main -> main (stale info)\nerror: failed to push some refs",
+        );
+      }
+      return result();
+    });
+    const { workspace, tab } = await openWorktree(cleanStatus(), { push, fetch, commitsBetween });
+    await workspace.push(tab, { remote: "origin", branch: "main", forceWithLease: true });
+
+    expect(fetch).toHaveBeenCalledWith("/fake/a", expect.any(String), "origin", false);
+    expect(commitsBetween).toHaveBeenCalledWith("/fake/a", "main", "origin/main");
+    expect(tab.dialog).toMatchObject({
+      type: "push",
+      remote: "origin",
+      branch: "main",
+      rejection: "! [rejected]        main -> main (stale info)",
+      overwritten: [{ summary: "Bob's fix" }],
+    });
+
+    // The lease is up to date now: the second force push goes through.
+    await workspace.push(tab, { remote: "origin", branch: "main", forceWithLease: true });
+    expect(tab.dialog).toBeNull();
+    expect(lastOf(workspace.notices.value)?.text).toBe("Pushed main.");
   });
 
   it("a push refused for another reason is only reported", async () => {
