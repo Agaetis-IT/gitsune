@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { PrCheck } from "./api";
-import { checkDuration, checksSummary, formatSpan, sortChecks } from "./prChecks";
+import type { PrCheck, PrReviewer } from "./api";
+import {
+  checkDuration,
+  checksSummary,
+  formatSpan,
+  reviewersSummary,
+  sortChecks,
+  sortReviewers,
+} from "./prChecks";
 
 const check = (over: Partial<PrCheck>): PrCheck => ({
   name: "build",
@@ -61,5 +68,23 @@ describe("pull request checks", () => {
       ]),
     ).toBe("1 failing, 1 running, 2 passed");
     expect(checksSummary([])).toBe("");
+  });
+
+  it("puts the reviewers that block first, then the open requests, then the approvals", () => {
+    const reviewer = (name: string, state: PrReviewer["state"], required = false): PrReviewer => ({
+      name,
+      state,
+      required,
+    });
+    const reviewers = [
+      reviewer("Ana", "approved"),
+      reviewer("Bob", "pending"),
+      reviewer("Cy", "waitingForAuthor"),
+      reviewer("Dan", "pending", true),
+      reviewer("Eve", "approvedWithSuggestions"),
+    ];
+    expect(sortReviewers(reviewers).map((r) => r.name)).toEqual(["Cy", "Dan", "Bob", "Eve", "Ana"]);
+    expect(reviewersSummary(reviewers)).toBe("1 waiting for author, 2 pending, 2 approved");
+    expect(reviewersSummary([])).toBe("");
   });
 });

@@ -8,10 +8,17 @@ import {
   Clock,
   ExternalLink,
   LoaderCircle,
+  MessageSquare,
 } from "@lucide/vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { BranchPr, CheckState, PrCheck } from "@/lib/api";
-import { checkDuration, checksSummary, sortChecks } from "@/lib/prChecks";
+import type { BranchPr, CheckState, PrDetails, ReviewerState } from "@/lib/api";
+import {
+  checkDuration,
+  checksSummary,
+  reviewersSummary,
+  sortChecks,
+  sortReviewers,
+} from "@/lib/prChecks";
 import { PR_COLORS } from "@/lib/prStatus";
 
 const props = defineProps<{
@@ -21,27 +28,44 @@ const props = defineProps<{
   /** Where the badge was clicked, in the window. */
   x: number;
   y: number;
-  load: () => Promise<PrCheck[]>;
+  load: () => Promise<PrDetails>;
 }>();
 const emit = defineEmits<{ open: []; close: [] }>();
 
-const STATE = {
+type Look = { icon: unknown; color: string; label: string };
+
+const CHECK = {
   failure: { icon: CircleX, color: PR_COLORS.red, label: "Failing" },
   pending: { icon: Clock, color: PR_COLORS.amber, label: "Running" },
   cancelled: { icon: CircleMinus, color: PR_COLORS.gray, label: "Cancelled" },
   neutral: { icon: CircleDot, color: PR_COLORS.gray, label: "Neutral" },
   success: { icon: CircleCheck, color: PR_COLORS.green, label: "Passed" },
   skipped: { icon: CircleSlash, color: PR_COLORS.gray, label: "Skipped" },
-} satisfies Record<CheckState, { icon: unknown; color: string; label: string }>;
+} satisfies Record<CheckState, Look>;
+
+const REVIEWER = {
+  rejected: { icon: CircleX, color: PR_COLORS.red, label: "Rejected" },
+  changesRequested: { icon: CircleX, color: PR_COLORS.amber, label: "Changes requested" },
+  waitingForAuthor: { icon: Clock, color: PR_COLORS.amber, label: "Waiting for author" },
+  pending: { icon: CircleDot, color: PR_COLORS.gray, label: "No vote yet" },
+  commented: { icon: MessageSquare, color: PR_COLORS.blue, label: "Commented" },
+  approvedWithSuggestions: {
+    icon: CircleCheck,
+    color: PR_COLORS.green,
+    label: "Approved with suggestions",
+  },
+  approved: { icon: CircleCheck, color: PR_COLORS.green, label: "Approved" },
+  declined: { icon: CircleMinus, color: PR_COLORS.gray, label: "Declined" },
+} satisfies Record<ReviewerState, Look>;
 
 const root = ref<HTMLElement>();
-const checks = ref<PrCheck[] | null>(null);
+const details = ref<PrDetails | null>(null);
 const error = ref("");
 const now = ref(Date.now());
 const size = ref({ width: 0, height: 0 });
 
-const sorted = computed(() => (checks.value ? sortChecks(checks.value) : []));
-const summary = computed(() => (checks.value ? checksSummary(checks.value) : ""));
+const checks = computed(() => (details.value ? sortChecks(details.value.checks) : []));
+const reviewers = computed(() => (details.value ? sortReviewers(details.value.reviewers) : []));
 
 /** Below and right of the click, kept inside the window. */
 const position = computed(() => {
@@ -61,11 +85,11 @@ const position = computed(() => {
 let request = 0;
 async function read() {
   const mine = ++request;
-  checks.value = null;
+  details.value = null;
   error.value = "";
   try {
     const result = await props.load();
-    if (mine === request) checks.value = result;
+    if (mine === request) details.value = result;
   } catch (e) {
     if (mine === request) error.value = e instanceof Error ? e.message : String(e);
   }
@@ -104,19 +128,14 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     role="dialog"
-    :aria-label="`Checks of pull request ${id}`"
+    :aria-label="`Reviewers and checks of pull request ${id}`"
     class="bg-popover text-popover-foreground fixed z-50 flex max-h-[70vh] w-96 flex-col rounded-md border text-sm shadow-md"
     :style="position"
   >
     <header class="flex items-start gap-2 border-b px-3 py-2">
-      <div class="min-w-0 flex-1">
-        <p class="truncate font-medium" :title="pr?.title">
-          <span class="text-muted-foreground">#{{ id }}</span> {{ pr?.title ?? "" }}
-        </p>
-        <p v-if="checks !== null" class="text-muted-foreground text-xs">
-          {{ summary || "No checks" }}
-        </p>
-      </div>
+      <p class="min-w-0 flex-1 truncate font-medium" :title="pr?.title">
+        <span class="text-muted-foreground">#{{ id }}</span> {{ pr?.title ?? "" }}
+      </p>
       <button
         class="text-muted-foreground hover:text-foreground hover:bg-accent flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs"
         title="Open the pull request in the browser"
@@ -129,39 +148,84 @@ onBeforeUnmount(() => {
 
     <div v-if="error" class="text-destructive px-3 py-2 text-xs">{{ error }}</div>
     <div
-      v-else-if="checks === null"
+      v-else-if="details === null"
       class="text-muted-foreground flex items-center gap-2 px-3 py-3 text-xs"
     >
       <LoaderCircle class="size-3.5 animate-spin" />
-      Reading the checks…
+      Reading the pull request…
     </div>
-    <p v-else-if="!sorted.length" class="text-muted-foreground px-3 py-3 text-xs">
-      No checks ran on the last commit.
-    </p>
-    <ul v-else class="min-h-0 overflow-y-auto py-1">
-      <li
-        v-for="(check, index) in sorted"
-        :key="`${check.name}:${index}`"
-        class="flex items-center gap-2 px-3 py-1"
-      >
-        <component
-          :is="STATE[check.state].icon"
-          class="size-4 shrink-0"
-          :style="{ color: STATE[check.state].color }"
-          :aria-label="STATE[check.state].label"
-        />
-        <span class="min-w-0 flex-1 truncate text-xs" :title="check.name">{{ check.name }}</span>
-        <span
-          v-if="check.required"
-          class="bg-muted text-muted-foreground shrink-0 rounded px-1 text-[10px] leading-4"
-          title="Must pass before the pull request can be merged"
-        >
-          Required
-        </span>
-        <span class="text-muted-foreground w-24 shrink-0 text-right text-xs tabular-nums">
-          {{ checkDuration(check, now) }}
-        </span>
-      </li>
-    </ul>
+    <div v-else class="min-h-0 overflow-y-auto">
+      <section class="border-b py-1" aria-label="Reviewers">
+        <h3 class="flex items-baseline gap-2 px-3 pt-1 pb-0.5 text-xs font-medium">
+          Reviewers
+          <span class="text-muted-foreground font-normal">
+            {{ reviewersSummary(details.reviewers) }}
+          </span>
+        </h3>
+        <p v-if="!reviewers.length" class="text-muted-foreground px-3 py-1 text-xs">
+          Nobody is asked to review.
+        </p>
+        <ul v-else>
+          <li
+            v-for="(reviewer, index) in reviewers"
+            :key="`${reviewer.name}:${index}`"
+            class="flex items-center gap-2 px-3 py-1"
+          >
+            <component
+              :is="REVIEWER[reviewer.state].icon"
+              class="size-4 shrink-0"
+              :style="{ color: REVIEWER[reviewer.state].color }"
+              aria-hidden="true"
+            />
+            <span class="min-w-0 flex-1 truncate text-xs">{{ reviewer.name }}</span>
+            <span
+              v-if="reviewer.required"
+              class="bg-muted text-muted-foreground shrink-0 rounded px-1 text-[10px] leading-4"
+            >
+              Required
+            </span>
+            <span class="text-muted-foreground shrink-0 text-right text-xs">
+              {{ REVIEWER[reviewer.state].label }}
+            </span>
+          </li>
+        </ul>
+      </section>
+
+      <section class="py-1" aria-label="Checks">
+        <h3 class="flex items-baseline gap-2 px-3 pt-1 pb-0.5 text-xs font-medium">
+          Checks
+          <span class="text-muted-foreground font-normal">
+            {{ checksSummary(details.checks) }}
+          </span>
+        </h3>
+        <p v-if="!checks.length" class="text-muted-foreground px-3 py-1 text-xs">
+          No checks ran on the last commit.
+        </p>
+        <ul v-else>
+          <li
+            v-for="(check, index) in checks"
+            :key="`${check.name}:${index}`"
+            class="flex items-center gap-2 px-3 py-1"
+          >
+            <component
+              :is="CHECK[check.state].icon"
+              class="size-4 shrink-0"
+              :style="{ color: CHECK[check.state].color }"
+              :aria-label="CHECK[check.state].label"
+            />
+            <span class="min-w-0 flex-1 truncate text-xs">{{ check.name }}</span>
+            <span
+              v-if="check.required"
+              class="bg-muted text-muted-foreground shrink-0 rounded px-1 text-[10px] leading-4"
+            >
+              Required
+            </span>
+            <span class="text-muted-foreground w-24 shrink-0 text-right text-xs tabular-nums">
+              {{ checkDuration(check, now) }}
+            </span>
+          </li>
+        </ul>
+      </section>
+    </div>
   </div>
 </template>

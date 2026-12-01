@@ -1397,7 +1397,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
       :pr="active.pullRequests.find((pr) => pr.id === prChecks!.id)"
       :x="prChecks.x"
       :y="prChecks.y"
-      :load="() => workspace.pullRequestChecks(active!, prChecks!.id)"
+      :load="() => workspace.pullRequestDetails(active!, prChecks!.id)"
       @open="workspace.openPullRequestPage(active, prChecks.id)"
       @close="prChecks = null"
     />

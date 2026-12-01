@@ -215,6 +215,30 @@ export interface PrCheck {
   completedAt: string | null;
 }
 
+export type ReviewerState =
+  | "approved"
+  | "approvedWithSuggestions"
+  | "changesRequested"
+  | "waitingForAuthor"
+  | "rejected"
+  | "commented"
+  | "pending"
+  | "declined";
+
+/** A person asked to review a pull request, or who reviewed it. */
+export interface PrReviewer {
+  name: string;
+  state: ReviewerState;
+  /** Azure DevOps: the review is required (GitHub does not tell). */
+  required: boolean;
+}
+
+/** The reviewers and checks of one pull request. */
+export interface PrDetails {
+  reviewers: PrReviewer[];
+  checks: PrCheck[];
+}
+
 /** What the user filled in to create a pull request. */
 export interface NewPullRequest {
   source: string;
@@ -363,9 +387,9 @@ export const findPullRequest = (repo: HostedRepo, branch: string) =>
   plainInvoke<PullRequestLookup>("find_pull_request", { repo, branch });
 export const listPullRequests = (repo: HostedRepo) =>
   plainInvoke<PullRequestList>("list_pull_requests", { repo });
-/** The checks of one pull request (GitHub and Azure DevOps). */
-export const pullRequestChecks = (repo: HostedRepo, id: number) =>
-  plainInvoke<PrCheck[]>("pull_request_checks", { repo, id });
+/** The reviewers and checks of one pull request (GitHub and Azure DevOps). */
+export const pullRequestDetails = (repo: HostedRepo, id: number) =>
+  plainInvoke<PrDetails>("pull_request_details", { repo, id });
 /** The default branch of the repository on its host; `null` when not signed in. */
 export const defaultBranch = (repo: HostedRepo) =>
   plainInvoke<string | null>("default_branch", { repo });

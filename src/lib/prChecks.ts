@@ -1,4 +1,4 @@
-import type { CheckState, PrCheck } from "./api";
+import type { CheckState, PrCheck, PrReviewer, ReviewerState } from "./api";
 
 /** Problems first, then what still runs, then what is done. */
 const STATE_RANK: Record<CheckState, number> = {
@@ -51,6 +51,47 @@ export function checksSummary(checks: readonly PrCheck[]): string {
     [count("neutral"), "neutral"],
     [count("success"), "passed"],
     [count("skipped"), "skipped"],
+  ];
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, label]) => `${n} ${label}`)
+    .join(", ");
+}
+
+/** What blocks the pull request first, then who still has to answer, then the approvals. */
+const REVIEWER_RANK: Record<ReviewerState, number> = {
+  rejected: 0,
+  changesRequested: 1,
+  waitingForAuthor: 2,
+  pending: 3,
+  commented: 4,
+  approvedWithSuggestions: 5,
+  approved: 6,
+  declined: 7,
+};
+
+/** The reviewers in the order of the popup: by state, required ones first, then by name. */
+export function sortReviewers(reviewers: readonly PrReviewer[]): PrReviewer[] {
+  return [...reviewers].sort(
+    (a, b) =>
+      REVIEWER_RANK[a.state] - REVIEWER_RANK[b.state] ||
+      Number(b.required) - Number(a.required) ||
+      a.name.localeCompare(b.name),
+  );
+}
+
+/** `1 waiting for author, 2 approved`: approvals with suggestions count as approvals. */
+export function reviewersSummary(reviewers: readonly PrReviewer[]): string {
+  const count = (...states: ReviewerState[]) =>
+    reviewers.filter((r) => states.includes(r.state)).length;
+  const parts: Array<[number, string]> = [
+    [count("rejected"), "rejected"],
+    [count("changesRequested"), "changes requested"],
+    [count("waitingForAuthor"), "waiting for author"],
+    [count("pending"), "pending"],
+    [count("commented"), "commented"],
+    [count("approved", "approvedWithSuggestions"), "approved"],
+    [count("declined"), "declined"],
   ];
   return parts
     .filter(([n]) => n > 0)

@@ -256,8 +256,49 @@ pub struct PrCheck {
     pub completed_at: Option<String>,
 }
 
+/// Where a reviewer stands on a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewerState {
+    Approved,
+    /// Azure DevOps: approved with suggestions.
+    ApprovedWithSuggestions,
+    /// GitHub: changes requested.
+    ChangesRequested,
+    /// Azure DevOps: waiting for the author.
+    WaitingForAuthor,
+    /// Azure DevOps: rejected.
+    Rejected,
+    /// GitHub: commented without a verdict.
+    Commented,
+    /// Asked for a review that is not given yet (Azure DevOps: no vote).
+    Pending,
+    /// Azure DevOps: declined to review.
+    Declined,
+}
+
+/// A person asked to review a pull request, or who reviewed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrReviewer {
+    pub name: String,
+    pub state: ReviewerState,
+    /// Azure DevOps: the review is required (GitHub does not tell).
+    pub required: bool,
+}
+
+/// What the popup of a pull request shows: its reviewers and its checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrDetails {
+    pub reviewers: Vec<PrReviewer>,
+    pub checks: Vec<PrCheck>,
+}
+
 const GITHUB_CHECKS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
 repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+latestReviews(first: 50) { nodes { state author { login ... on User { name } } } } \
+reviewRequests(first: 50) { nodes { requestedReviewer { __typename ... on User { login name } } } } \
 commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
 __typename \
 ... on CheckRun { name status conclusion startedAt completedAt \
@@ -271,6 +312,96 @@ fn optional_text(value: &Value, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// The name GitHub shows for a user: the full name when given, else the login.
+fn github_user_name(user: &Value) -> Option<String> {
+    optional_text(user, "name").or_else(|| optional_text(user, "login"))
+}
+
+/// The reviewers of a GitHub pull request: those asked who did not answer yet, then the last
+/// review of each other person. Teams are left out.
+pub fn parse_github_reviewers(answer: &Value) -> Vec<PrReviewer> {
+    let pr = answer.pointer("/data/repository/pullRequest");
+    let mut reviewers: Vec<PrReviewer> = pr
+        .and_then(|pr| pr.pointer("/reviewRequests/nodes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|request| {
+            let user = request.get("requestedReviewer")?;
+            (text(user, "__typename") == "User").then_some(())?;
+            Some(PrReviewer {
+                name: github_user_name(user)?,
+                state: ReviewerState::Pending,
+                required: false,
+            })
+        })
+        .collect();
+    let reviews = pr
+        .and_then(|pr| pr.pointer("/latestReviews/nodes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten();
+    for review in reviews {
+        let state = match text(review, "state") {
+            "APPROVED" => ReviewerState::Approved,
+            "CHANGES_REQUESTED" => ReviewerState::ChangesRequested,
+            "COMMENTED" => ReviewerState::Commented,
+            // Dismissed reviews and drafts say nothing.
+            _ => continue,
+        };
+        let Some(name) = review.get("author").and_then(github_user_name) else {
+            continue;
+        };
+        // Asked again after a review: the new request is what counts.
+        if !reviewers.iter().any(|r| r.name == name) {
+            reviewers.push(PrReviewer {
+                name,
+                state,
+                required: false,
+            });
+        }
+    }
+    reviewers
+}
+
+/// The reviewers of an Azure DevOps pull request, from the pull request itself. Groups are
+/// left out.
+pub fn parse_azure_reviewers(pr: &Value) -> Vec<PrReviewer> {
+    pr.get("reviewers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|reviewer| {
+            !reviewer
+                .get("isContainer")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .filter_map(|reviewer| {
+            let declined = reviewer
+                .get("hasDeclined")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let state = match reviewer.get("vote").and_then(Value::as_i64).unwrap_or(0) {
+                10 => ReviewerState::Approved,
+                5 => ReviewerState::ApprovedWithSuggestions,
+                -5 => ReviewerState::WaitingForAuthor,
+                -10 => ReviewerState::Rejected,
+                _ if declined => ReviewerState::Declined,
+                _ => ReviewerState::Pending,
+            };
+            Some(PrReviewer {
+                name: optional_text(reviewer, "displayName")?,
+                state,
+                required: reviewer
+                    .get("isRequired")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        })
+        .collect()
 }
 
 /// The checks of the last commit of a GitHub pull request, from the GraphQL answer.
@@ -521,10 +652,11 @@ pub fn list_pull_requests(repo: &HostedRepo) -> Result<PullRequestList, String> 
     Ok(PullRequestList::Listed { items })
 }
 
-/// The checks of one pull request, asked when the user opens them. GitHub and Azure DevOps only.
-pub fn pull_request_checks(repo: &HostedRepo, id: u64) -> Result<Vec<PrCheck>, String> {
+/// The reviewers and checks of one pull request, asked when the user opens them. GitHub and
+/// Azure DevOps only.
+pub fn pull_request_details(repo: &HostedRepo, id: u64) -> Result<PrDetails, String> {
     if matches!(repo, HostedRepo::Gitlab { .. }) {
-        return Err("The checks of a merge request are not shown for GitLab.".to_string());
+        return Err("The details of a merge request are not shown for GitLab.".to_string());
     }
     let host = repo.host();
     let access = match token_for(&host, crate::git::tool_path()) {
@@ -561,7 +693,10 @@ pub fn pull_request_checks(repo: &HostedRepo, id: u64) -> Result<Vec<PrCheck>, S
             {
                 return Err(format!("{host}: {message}"));
             }
-            Ok(parse_github_checks(&answer))
+            Ok(PrDetails {
+                reviewers: parse_github_reviewers(&answer),
+                checks: parse_github_checks(&answer),
+            })
         }
         HostedRepo::Azure {
             org,
@@ -575,16 +710,20 @@ pub fn pull_request_checks(repo: &HostedRepo, id: u64) -> Result<Vec<PrCheck>, S
                 encode(name, false),
             );
             let pr = get_json(&agent, &url, &authorization).map_err(read_error)?;
+            let reviewers = parse_azure_reviewers(&pr);
             let project_id = pr
                 .pointer("/repository/project/id")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if project_id.is_empty() {
-                return Ok(Vec::new());
-            }
-            let answer = azure_evaluations(&agent, org, project, project_id, id, &authorization)
-                .map_err(read_error)?;
-            Ok(parse_azure_checks(&answer))
+            let checks = if project_id.is_empty() {
+                Vec::new()
+            } else {
+                let answer =
+                    azure_evaluations(&agent, org, project, project_id, id, &authorization)
+                        .map_err(read_error)?;
+                parse_azure_checks(&answer)
+            };
+            Ok(PrDetails { reviewers, checks })
         }
         HostedRepo::Gitlab { .. } => unreachable!(),
     }
@@ -774,5 +913,61 @@ mod tests {
         assert_eq!(checks[1].state, CheckState::Pending);
         assert!(!checks[1].required);
         assert_eq!(checks[2].name, "Build 12");
+    }
+
+    #[test]
+    fn github_reviewers_put_the_open_requests_first_and_skip_teams() {
+        let answer = json!({"data": {"repository": {"pullRequest": {
+            "reviewRequests": {"nodes": [
+                {"requestedReviewer": {"__typename": "User", "login": "ana", "name": "Ana Example"}},
+                {"requestedReviewer": {"__typename": "Team"}},
+            ]},
+            "latestReviews": {"nodes": [
+                {"state": "APPROVED", "author": {"login": "bob", "name": ""}},
+                {"state": "CHANGES_REQUESTED", "author": {"login": "cy", "name": "Cy Sample"}},
+                {"state": "COMMENTED", "author": {"login": "ana", "name": "Ana Example"}},
+                {"state": "DISMISSED", "author": {"login": "dan", "name": "Dan Test"}},
+            ]},
+        }}}});
+        let reviewers = parse_github_reviewers(&answer);
+        let seen: Vec<(&str, ReviewerState)> = reviewers
+            .iter()
+            .map(|r| (r.name.as_str(), r.state))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("Ana Example", ReviewerState::Pending),
+                ("bob", ReviewerState::Approved),
+                ("Cy Sample", ReviewerState::ChangesRequested),
+            ]
+        );
+    }
+
+    #[test]
+    fn azure_reviewers_read_votes_and_skip_groups() {
+        let pr = json!({"reviewers": [
+            {"displayName": "Ana Example", "vote": -5, "isRequired": true},
+            {"displayName": "Bob Sample", "vote": 5},
+            {"displayName": "[Demo]\\Team", "vote": 10, "isContainer": true},
+            {"displayName": "Cy Test", "vote": 0, "hasDeclined": true},
+            {"displayName": "Dan Fake", "vote": 0},
+            {"displayName": "Eve Fake", "vote": -10},
+        ]});
+        let reviewers = parse_azure_reviewers(&pr);
+        let seen: Vec<(&str, ReviewerState, bool)> = reviewers
+            .iter()
+            .map(|r| (r.name.as_str(), r.state, r.required))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("Ana Example", ReviewerState::WaitingForAuthor, true),
+                ("Bob Sample", ReviewerState::ApprovedWithSuggestions, false),
+                ("Cy Test", ReviewerState::Declined, false),
+                ("Dan Fake", ReviewerState::Pending, false),
+                ("Eve Fake", ReviewerState::Rejected, false),
+            ]
+        );
     }
 }
