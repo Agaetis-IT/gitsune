@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeUpdates, dueForFetch, isAutoFetchChoice } from "./autoFetch";
+import { describeUpdates, dueForFetch, headUpdate, isAutoFetchChoice } from "./autoFetch";
 
 const tab = (overrides: Partial<Parameters<typeof dueForFetch>[0][number]> = {}) => ({
   autoFetchedAt: 0,
@@ -52,5 +52,17 @@ describe("isAutoFetchChoice", () => {
     expect(isAutoFetchChoice(5)).toBe(true);
     expect(isAutoFetchChoice(0)).toBe(true);
     expect(isAutoFetchChoice(7)).toBe(false);
+  });
+});
+
+describe("headUpdate", () => {
+  const updates = [
+    { branch: "main", upstream: "origin/main", newCommits: 2 },
+    { branch: "dev", upstream: "origin/dev", newCommits: 0 },
+  ];
+  it("finds the branch checked out when it received commits", () => {
+    expect(headUpdate("main", updates)?.newCommits).toBe(2);
+    expect(headUpdate("dev", updates)).toBeNull();
+    expect(headUpdate(null, updates)).toBeNull();
   });
 });

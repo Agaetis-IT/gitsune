@@ -8,6 +8,10 @@ import { splitTickets } from "@/lib/tickets";
 
 const props = defineProps<{
   commit: GraphRow | null;
+  /** The commit it is compared with (old side); `null` for a commit alone. */
+  base: GraphRow | null;
+  /** The commit is compared with the working tree. */
+  worktree?: boolean;
   detail: CommitDetail | null;
   loading: boolean;
   error: string;
@@ -16,7 +20,11 @@ const props = defineProps<{
   /** The hosting service of the repository; without it, ticket references stay plain text. */
   hosted: HostedRepo | null;
 }>();
-const emit = defineEmits<{ openFile: [file: FileChange]; openTicket: [ticket: string] }>();
+const emit = defineEmits<{
+  openFile: [file: FileChange];
+  openTicket: [ticket: string];
+  endCompare: [];
+}>();
 
 const { openFileMenu } = useFileMenu();
 const copied = ref(false);
@@ -78,12 +86,50 @@ function split(path: string): { dir: string; name: string } {
   <aside class="h-full overflow-y-auto p-4 text-sm" aria-label="Commit details">
     <div v-if="!commit" class="text-muted-foreground space-y-2">
       <p>Select a commit to see its details.</p>
+      <p class="text-xs">Shift-click a second commit to see what changed between the two.</p>
       <p class="text-xs">
         Double-click the last commit of a branch, or its label, to switch to that branch.
         Double-click a remote branch label to reset the local branch that follows it to that commit.
       </p>
     </div>
     <template v-else>
+      <div
+        v-if="worktree"
+        class="bg-accent mb-3 flex items-start gap-2 rounded border px-2 py-1.5 text-xs"
+        role="status"
+      >
+        <div class="min-w-0 flex-1">
+          <div class="font-medium">Compared with the working tree</div>
+          <div class="text-muted-foreground">
+            What changed since this commit, staged or not (untracked files aside).
+          </div>
+        </div>
+        <button
+          class="text-muted-foreground hover:text-foreground shrink-0 rounded px-1"
+          @click="emit('endCompare')"
+        >
+          Close
+        </button>
+      </div>
+      <div
+        v-else-if="base"
+        class="bg-accent mb-3 flex items-start gap-2 rounded border px-2 py-1.5 text-xs"
+        role="status"
+      >
+        <div class="min-w-0 flex-1">
+          <div class="font-medium">Comparing two commits</div>
+          <div class="text-muted-foreground truncate" :title="base.summary">
+            <code>{{ base.id.slice(0, 8) }}</code> {{ base.summary }}
+          </div>
+          <div class="text-muted-foreground">↓ to the newer one, shown below</div>
+        </div>
+        <button
+          class="text-muted-foreground hover:text-foreground shrink-0 rounded px-1"
+          @click="emit('endCompare')"
+        >
+          Close
+        </button>
+      </div>
       <h2 class="text-base leading-snug font-semibold break-words">
         <template v-for="(part, index) in titleParts" :key="index">
           <button

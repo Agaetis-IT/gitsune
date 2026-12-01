@@ -209,6 +209,22 @@ export async function createFixtureBackend(): Promise<RepoBackend> {
     status: worktree.status,
     workingDiff: (_repoId, entry, area, force) => worktree.workingDiff(entry, area, force),
     stage: (_repoId, paths) => worktree.stage(paths),
+    addToGitignore: () => worktree.status(),
+    fixupInto: async () => {
+      throw new Error("Folding changes into a commit is not available in the demo.");
+    },
+    fileHistory: async (_repoId, path) => ({
+      entries: data.rows.slice(0, 6).map((row) => ({
+        id: row.id,
+        summary: row.summary,
+        author: row.author,
+        time: row.time,
+        path,
+        oldPath: null,
+        status: "modified" as const,
+      })),
+      truncated: false,
+    }),
     unstage: (_repoId, paths) => worktree.unstage(paths),
     stageHunk: (_repoId, path, hunkId) => worktree.stageHunk(path, hunkId),
     // The demo has no lines to pick apart: a selection stages the whole hunk.
@@ -374,6 +390,7 @@ export async function createFixtureBackend(): Promise<RepoBackend> {
       listeners.add(handler);
       return () => void listeners.delete(handler);
     },
+    searchContent: async () => ({ rows: [1, 4, 9], total: 3 }),
     search: async (_repoId, query, limit) => {
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       if (terms.length === 0) return { rows: [], total: 0 };
@@ -390,7 +407,12 @@ export async function createFixtureBackend(): Promise<RepoBackend> {
       return { rows: rows.slice(0, limit), total: rows.length };
     },
     commitDetail: async (_repoId, commitId) => demoCommitDetail(commitId),
+    compareDetail: async (_repoId, _baseId, commitId) => demoCommitDetail(commitId),
     fileDiff: async (_repoId, _commitId, file, force) => demoFileDiff(file, force),
+    compareFileDiff: async (_repoId, _baseId, _commitId, file, force) =>
+      demoFileDiff(file, force),
+    worktreeCompareFiles: async (_repoId, commitId) => demoCommitDetail(commitId).files,
+    worktreeCompareDiff: async (_repoId, _commitId, file, force) => demoFileDiff(file, force),
     graph: async () => {
       const current = data;
       return {

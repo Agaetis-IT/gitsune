@@ -5,7 +5,9 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use super::commit_detail::{ChangeStatus, MAX_AUTO_BLOB_BYTES, commit_detail, file_diff};
+use super::commit_detail::{
+    ChangeStatus, MAX_AUTO_BLOB_BYTES, commit_detail, compare_detail, compare_file_diff, file_diff,
+};
 use super::open_repository;
 use super::tests::{git, merged_repo};
 use super::text_diff::{CONTEXT, LineKind, is_binary, line_stats, text_diff};
@@ -396,4 +398,42 @@ fn commit_detail_serializes_with_camel_case_keys() {
     assert_eq!(diff["hunks"][0]["lines"][3]["kind"], "delete");
     assert_eq!(diff["hunks"][0]["lines"][3]["oldNo"], 4);
     assert_eq!(diff["hunks"][0]["oldStart"], 1);
+}
+
+#[test]
+fn compare_lists_what_changes_between_two_commits() {
+    let (tmp, first, second) = two_commit_repo();
+    let (repo, _) = open_repository(tmp.path()).unwrap();
+
+    let forward = compare_detail(&repo, &first, &second).unwrap();
+    let alone = commit_detail(&repo, &second).unwrap();
+    assert_eq!(forward.files, alone.files);
+
+    // Reversed, what was added becomes deleted.
+    let backward = compare_detail(&repo, &second, &first).unwrap();
+    let added = backward.files.iter().find(|f| f.path == "dir/c.txt");
+    assert_eq!(added.map(|f| f.status), Some(ChangeStatus::Deleted));
+
+    let same = compare_detail(&repo, &second, &second).unwrap();
+    assert!(same.files.is_empty());
+    assert!(compare_detail(&repo, "not-an-id", &second).is_err());
+}
+
+#[test]
+fn compare_file_diff_uses_the_base_as_old_side() {
+    let (tmp, first, second) = two_commit_repo();
+    let (repo, _) = open_repository(tmp.path()).unwrap();
+
+    let forward = compare_file_diff(&repo, &first, &second, "a.txt", None, false).unwrap();
+    let alone = file_diff(&repo, &second, "a.txt", None, false).unwrap();
+    assert_eq!(
+        (forward.additions, forward.deletions),
+        (alone.additions, alone.deletions)
+    );
+
+    let backward = compare_file_diff(&repo, &second, &first, "a.txt", None, false).unwrap();
+    assert_eq!(
+        (backward.additions, backward.deletions),
+        (alone.deletions, alone.additions)
+    );
 }

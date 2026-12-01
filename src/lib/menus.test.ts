@@ -22,17 +22,23 @@ const find = (items: ReturnType<typeof refMenu>, id: string) => items.find((i) =
 
 describe("commit menu", () => {
   it("offers to check out, branch, tag and copy", () => {
-    const items = commitMenu({ id: "c1", author: "Ada" }, ctx());
+    const items = commitMenu(
+      { id: "c1", author: "Ada" },
+      ctx({ selectedId: "c2", hasStaged: true }),
+    );
     expect(ids(items)).toEqual([
       "checkoutCommit",
       "createBranch",
       "createTag",
       "cherryPick",
       "revert",
+      "fixupInto",
       "reset",
       "rebase",
       "rebaseInteractive",
       "focusAuthor",
+      "compareSelected",
+      "compareWorktree",
       "copyId",
     ]);
     expect(items.every((i) => !i.disabled)).toBe(true);
@@ -56,13 +62,17 @@ describe("commit menu", () => {
   });
 
   it("greys out the writes in read-only mode but still allows copying", () => {
-    const items = commitMenu({ id: "c1", author: "Ada" }, ctx({ readOnly: true }));
+    const items = commitMenu(
+      { id: "c1", author: "Ada" },
+      ctx({ readOnly: true, selectedId: "c2" }),
+    );
     expect(items.filter((i) => i.disabled).map((i) => i.id)).toEqual([
       "checkoutCommit",
       "createBranch",
       "createTag",
       "cherryPick",
       "revert",
+      "fixupInto",
       "reset",
       "rebase",
       "rebaseInteractive",
@@ -137,6 +147,35 @@ describe("stash label menu", () => {
   });
 });
 
+describe("fixup entry", () => {
+  it("needs staged changes and an older commit", () => {
+    const disabled = (id: string, hasStaged: boolean) =>
+      find(commitMenu({ id, author: "Ada" }, ctx({ hasStaged })), "fixupInto")?.disabled;
+    expect(disabled("c1", true)).toBeUndefined();
+    expect(disabled("c1", false)).toContain("Stage");
+    expect(disabled("head", true)).toContain("Amend");
+  });
+});
+
+describe("compare entries", () => {
+  it("compares a commit with the selected one only when another is selected", () => {
+    const disabled = (selectedId: string | null) =>
+      find(commitMenu({ id: "c1", author: "Ada" }, ctx({ selectedId })), "compareSelected")
+        ?.disabled;
+    expect(disabled(null)).toContain("Select");
+    expect(disabled("c1")).toContain("selected commit");
+    expect(disabled("c2")).toBeUndefined();
+  });
+
+  it("compares a label with the current branch unless it points at HEAD", () => {
+    const item = find(refMenu(ref("topic", "local"), ctx({ headBranch: "main" })), "compareHead");
+    expect(item?.label).toBe("Compare with main");
+    expect(item?.disabled).toBeUndefined();
+    const same = find(refMenu(ref("topic", "local"), ctx({ headId: "t" })), "compareHead");
+    expect(same?.disabled).toBeTruthy();
+  });
+});
+
 describe("ref menu", () => {
   it("a local branch can be switched to, renamed, re-tracked and deleted", () => {
     const items = refMenu(ref("topic", "local"), ctx({ canHighlight: true }));
@@ -152,6 +191,7 @@ describe("ref menu", () => {
       "delete",
       "highlight",
       "hide",
+      "compareHead",
       "copyName",
     ]);
     expect(find(items, "delete")?.danger).toBe(true);
@@ -260,6 +300,7 @@ describe("ref menu", () => {
       "pullRequestInto",
       "deleteRemote",
       "hide",
+      "compareHead",
       "copyName",
     ]);
     expect(find(items, "checkout")?.label).toContain("local branch");
@@ -272,7 +313,7 @@ describe("ref menu", () => {
 
   it("a tag can be checked out (detached) and deleted", () => {
     const items = refMenu(ref("v1", "tag"), ctx());
-    expect(ids(items)).toEqual(["checkout", "pushTag", "deleteTag", "copyName"]);
+    expect(ids(items)).toEqual(["checkout", "pushTag", "deleteTag", "compareHead", "copyName"]);
     expect(find(items, "deleteTag")?.danger).toBe(true);
   });
 

@@ -32,6 +32,10 @@ export interface MenuContext {
   headBranch?: string | null;
   /** The branch the menu is about already has a pull request. */
   hasPullRequest?: boolean;
+  /** Some changes are staged (they can be folded into a commit). */
+  hasStaged?: boolean;
+  /** The commit selected in the graph, to compare with the one of the menu. */
+  selectedId?: string | null;
 }
 
 /**
@@ -81,6 +85,15 @@ export function commitMenu(commit: { id: string; author: string }, ctx: MenuCont
       disabled: atHead ? "This commit is already the current one." : undefined,
     }),
     write(ctx, { id: "revert", label: "Revert this commit" }),
+    write(ctx, {
+      id: "fixupInto",
+      label: "Fixup the staged changes into this commit",
+      disabled: atHead
+        ? "This is the last commit: use “Amend the last commit” instead."
+        : !ctx.hasStaged
+          ? "Stage the changes to fold into this commit first."
+          : undefined,
+    }),
     write(ctx, { id: "reset", label: "Reset a branch to here…", danger: true }),
     write(ctx, {
       id: "rebase",
@@ -98,7 +111,18 @@ export function commitMenu(commit: { id: string; author: string }, ctx: MenuCont
       label: ctx.authorFocused ? "Remove the author focus" : `Focus on ${commit.author}`,
       separatorBefore: true,
     },
-    { id: "copyId", label: "Copy the commit id" },
+    {
+      id: "compareSelected",
+      label: "Compare with the selected commit",
+      separatorBefore: true,
+      disabled: !ctx.selectedId
+        ? "Select another commit first."
+        : ctx.selectedId === commit.id
+          ? "This is the selected commit."
+          : undefined,
+    },
+    { id: "compareWorktree", label: "Compare with the working tree" },
+    { id: "copyId", label: "Copy the commit id", separatorBefore: true },
   ];
 }
 
@@ -171,11 +195,13 @@ export function refMenu(ref: RefInfo, ctx: MenuContext): MenuItem[] {
       disabled:
         ctx.detached || !ctx.headBranch ? "HEAD is detached: check out a branch first." : disabled,
     });
-  const copy: MenuItem = {
-    id: "copyName",
-    label: "Copy the name",
-    separatorBefore: ref.kind === "tag",
+  const compareHead: MenuItem = {
+    id: "compareHead",
+    label: `Compare with ${ctx.headBranch ?? "HEAD"}`,
+    separatorBefore: true,
+    disabled: ref.target === ctx.headId ? "It points at the same commit as HEAD." : undefined,
   };
+  const copy: MenuItem = { id: "copyName", label: "Copy the name" };
 
   if (ref.kind === "local") {
     return [
@@ -207,6 +233,7 @@ export function refMenu(ref: RefInfo, ctx: MenuContext): MenuItem[] {
         disabled: ref.isHead ? "The checked-out branch cannot be deleted." : undefined,
       }),
       ...view,
+      compareHead,
       copy,
     ];
   }
@@ -225,6 +252,7 @@ export function refMenu(ref: RefInfo, ctx: MenuContext): MenuItem[] {
         separatorBefore: true,
       }),
       ...view,
+      compareHead,
       copy,
     ];
   }
@@ -232,6 +260,7 @@ export function refMenu(ref: RefInfo, ctx: MenuContext): MenuItem[] {
     write(ctx, { id: "checkout", label: "Checkout (detached HEAD)" }),
     write(ctx, { id: "pushTag", label: "Push the tag to a remote…" }),
     write(ctx, { id: "deleteTag", label: "Delete the tag…", danger: true, separatorBefore: true }),
+    compareHead,
     copy,
   ];
 }

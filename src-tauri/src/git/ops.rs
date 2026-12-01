@@ -110,7 +110,7 @@ pub fn unstage_paths(ctx: &OpCtx, paths: &[String]) -> Result<WorkingStatus, Git
     ctx.status()
 }
 
-fn worktree_file(ctx: &OpCtx, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+pub(super) fn worktree_file(ctx: &OpCtx, path: &str) -> Result<Option<Vec<u8>>, GitError> {
     let full = ctx.workdir.join(path);
     match fs::symlink_metadata(&full) {
         Ok(meta) if meta.file_type().is_symlink() => Ok(fs::read_link(&full)
@@ -266,9 +266,21 @@ pub fn working_diff(
         Area::Staged => (format!("HEAD:{old_at}"), Some(format!(":0:{path}"))),
         Area::Unstaged => (format!(":0:{path}"), None),
     };
+    diff_of_specs(ctx, path, old_at, &old_spec, new_spec.as_deref(), force)
+}
 
-    let old_size = ctx.blob_size(&old_spec)?;
-    let new_size = match &new_spec {
+/// Diff of a file between two blobs named as `git cat-file` reads them (`HEAD:a.rs`,
+/// `:0:a.rs`); without `new_spec` the new side is the file of the working tree.
+pub(super) fn diff_of_specs(
+    ctx: &OpCtx,
+    path: &str,
+    old_at: &str,
+    old_spec: &str,
+    new_spec: Option<&str>,
+    force: bool,
+) -> Result<FileDiff, GitError> {
+    let old_size = ctx.blob_size(old_spec)?;
+    let new_size = match new_spec {
         Some(spec) => ctx.blob_size(spec)?,
         None => fs::symlink_metadata(ctx.workdir.join(path))
             .ok()
@@ -310,8 +322,8 @@ pub fn working_diff(
         return Ok(result);
     }
 
-    let old = ctx.blob(&old_spec)?.unwrap_or_default();
-    let new = match &new_spec {
+    let old = ctx.blob(old_spec)?.unwrap_or_default();
+    let new = match new_spec {
         Some(spec) => ctx.blob(spec)?.unwrap_or_default(),
         None => worktree_file(ctx, path)?.unwrap_or_default(),
     };

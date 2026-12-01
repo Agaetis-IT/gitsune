@@ -21,6 +21,8 @@ const props = withDefaults(
     fetchPage: FetchPage;
     density?: Density;
     selected?: number | null;
+    /** The commit the selected one is compared with, marked in the graph. */
+    compareRow?: number | null;
     /** Vertical scroll to restore when the graph is shown (in pixels). */
     initialScrollTop?: number;
     /** Lane drawn in full while the others fade. */
@@ -46,6 +48,7 @@ const props = withDefaults(
   {
     density: "compact",
     selected: null,
+    compareRow: null,
     initialScrollTop: 0,
     highlightLane: null,
     matches: () => [],
@@ -69,6 +72,8 @@ const emit = defineEmits<{
   /** Right click on a ref label, a commit row or a lane line (positions are window coordinates). */
   contextMenu: [target: GraphContextTarget];
   select: [row: GraphRow];
+  /** Shift, Cmd or Ctrl click on a commit while another one is selected. */
+  compare: [row: GraphRow];
   /** Double click on a ref label (`ref` set) or on a commit row. */
   activate: [target: { commit: GraphRow; ref: RefInfo | null }];
   /** The pull request badge of a branch label was clicked. */
@@ -262,6 +267,7 @@ function render() {
     theme,
     getRow: (row) => cache.getRow(row),
     selectedRow: props.selected,
+    compareRow: props.compareRow,
     hoverRow: hoverRow.value,
     headRow: props.headRow,
     initials: props.initials,
@@ -412,7 +418,13 @@ function onClick(event: MouseEvent) {
     }
   }
   emit("laneClick", null);
-  if (row !== null) select(row);
+  if (row === null) return;
+  const data = cache.getRow(row);
+  if ((event.shiftKey || event.metaKey || event.ctrlKey) && data && props.selected !== null) {
+    emit("compare", data);
+    return;
+  }
+  select(row);
 }
 
 function onContextMenu(event: MouseEvent) {
@@ -608,6 +620,7 @@ watch(
 watch(
   () => [
     props.selected,
+    props.compareRow,
     props.highlightLane,
     props.matches,
     props.wip,

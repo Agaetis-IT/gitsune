@@ -2,12 +2,17 @@
 import { ArrowLeft, Loader } from "@lucide/vue";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { Button } from "@/components/ui/button";
-import type { Blame, DiffHunk, FileChange, FileDiff } from "@/lib/api";
+import type { Blame, DiffHunk, DiffLine, FileChange, FileDiff } from "@/lib/api";
 import { blameRows, isDarkCssColor, relativeTime } from "@/lib/blameRows";
 import { canPickLines, sortedSelection, toggled, toggledAll } from "@/lib/lineSelection";
 import { personColor } from "@/lib/metro/people";
 import { toSplitRows } from "@/lib/diffRows";
-import { escapeHtml, highlighterFor, type LineHighlighter } from "@/lib/highlight";
+import {
+  type BlockHighlighter,
+  blockHighlighterFor,
+  escapeHtml,
+  highlightHunks,
+} from "@/lib/highlight";
 import type { DiffMode } from "@/composables/useWorkspace";
 
 const props = defineProps<{
@@ -31,6 +36,8 @@ const props = defineProps<{
   } | null;
   /** Reads who wrote each line; when set, a *Blame* button swaps the diff for that view. */
   blame?: { load: () => Promise<Blame> } | null;
+  /** Shows the change in the external diff tool of the user; when set, a button offers it. */
+  external?: (() => void) | null;
   /** Small label next to the path (e.g. "Staged changes"). */
   heading?: string;
 }>();
@@ -47,7 +54,7 @@ const HIGHLIGHT_LIMIT = 3000;
 const diff = shallowRef<FileDiff | null>(null);
 const loading = ref(false);
 const error = ref("");
-const highlighter = shallowRef<LineHighlighter | null>(null);
+const highlighter = shallowRef<BlockHighlighter | null>(null);
 /** The blame view is shown instead of the diff (declared before the watchers that reset it). */
 const showBlame = ref(false);
 const blameData = shallowRef<Blame | null>(null);
@@ -63,7 +70,7 @@ async function fetchDiff(force = false, silent = false) {
     if (current !== request) return;
     const lineCount = result.hunks.reduce((n, h) => n + h.lines.length, 0);
     highlighter.value =
-      lineCount > 0 && lineCount <= HIGHLIGHT_LIMIT ? await highlighterFor(result.path) : null;
+      lineCount > 0 && lineCount <= HIGHLIGHT_LIMIT ? await blockHighlighterFor(result.path) : null;
     if (current !== request) return;
     diff.value = result;
   } catch (e) {
@@ -135,7 +142,7 @@ async function toggleBlame() {
     const loaded = await props.blame.load();
     blameDark.value = isDarkCssColor(getComputedStyle(document.body).backgroundColor);
     if (loaded.lines.length <= HIGHLIGHT_LIMIT && !highlighter.value) {
-      highlighter.value = await highlighterFor(props.file.path);
+      highlighter.value = await blockHighlighterFor(props.file.path);
     }
     blameData.value = loaded;
   } catch (e) {
@@ -150,8 +157,35 @@ watch(
   () => fetchDiff(false, true),
 );
 
-const html = (text: string): string =>
-  text === "" ? "&nbsp;" : highlighter.value ? highlighter.value(text) : escapeHtml(text);
+/** The HTML of each line of the diff (see `highlightHunks`), read as blocks. */
+const diffHtml = computed(() =>
+  highlighter.value && diff.value
+    ? highlightHunks(diff.value.hunks, highlighter.value)
+    : new Map<string, string>(),
+);
+/** The HTML of each line of the blame, by line number, the whole file read at once. */
+const blameHtml = computed(() => {
+  const lines = blameData.value?.lines;
+  if (!highlighter.value || !lines) return [];
+  return highlighter.value(lines.map((line) => line.text));
+});
+
+/** A removed line is on the old side; context and added lines are read on the new side. */
+const lineKey = (line: DiffLine): string =>
+  line.kind === "delete" ? `o${line.oldNo}` : `n${line.newNo}`;
+const cellKey = (side: "left" | "right", cell: { lineNo: number | null }): string =>
+  `${side === "left" ? "o" : "n"}${cell.lineNo}`;
+const cellHtml = (side: "left" | "right", cell: { lineNo: number | null; text: string }) =>
+  html(cell.text, cellKey(side, cell));
+
+/** `key` is `o<old line>` / `n<new line>` for the diff, `b<line>` for the blame. */
+function html(text: string, key: string): string {
+  if (text === "") return "&nbsp;";
+  const highlighted = key.startsWith("b")
+    ? blameHtml.value[Number(key.slice(1)) - 1]
+    : diffHtml.value.get(key);
+  return highlighted ?? escapeHtml(text);
+}
 
 const splitHunks = computed(() =>
   props.mode === "split" && diff.value
@@ -236,6 +270,15 @@ const marker = { add: "+", delete: "-", context: " " } as const;
         @click="toggleBlame"
       >
         Blame
+      </Button>
+      <Button
+        v-if="external"
+        size="sm"
+        variant="outline"
+        title="Open this change in the diff tool of your git configuration (git difftool)"
+        @click="external()"
+      >
+        External tool
       </Button>
       <div class="flex gap-1" role="group" aria-label="Diff layout">
         <Button
@@ -324,7 +367,7 @@ const marker = { add: "+", delete: "-", context: " " } as const;
                 <td class="pr-3 whitespace-pre">
                   <!-- html() escapes the text itself: see highlight.ts -->
                   <!-- eslint-disable-next-line vue/no-v-html -->
-                  <span v-html="html(row.text)" />
+                  <span v-html="html(row.text, `b${row.line}`)" />
                 </td>
               </tr>
             </tbody>
@@ -404,7 +447,7 @@ const marker = { add: "+", delete: "-", context: " " } as const;
                 <td class="pr-3 whitespace-pre">
                   <!-- html() escapes the text itself: see highlight.ts -->
                   <!-- eslint-disable-next-line vue/no-v-html -->
-                  <span v-html="html(line.text)" />
+                  <span v-html="html(line.text, lineKey(line))" />
                   <span v-if="line.noEol" class="text-muted-foreground italic">
                     ⏎ no newline at end of file</span
                   >
@@ -460,7 +503,7 @@ const marker = { add: "+", delete: "-", context: " " } as const;
                   >
                     <!-- html() escapes the text itself: see highlight.ts -->
                     <!-- eslint-disable-next-line vue/no-v-html -->
-                    <span v-if="row[side]" v-html="html(row[side].text)" />
+                    <span v-if="row[side]" v-html="cellHtml(side, row[side])" />
                   </td>
                 </template>
               </tr>
