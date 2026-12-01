@@ -36,7 +36,9 @@ pub use branches::{
     restore_tag, set_upstream,
 };
 pub use cli::{GitError, LongIo, answer_prompt, ssh_agent_socket, tool_path};
-pub use commit_detail::{CommitDetail, FileDiff, commit_detail, file_diff};
+pub use commit_detail::{
+    CommitDetail, FileDiff, commit_detail, compare_detail, compare_file_diff, file_diff,
+};
 pub use graph_page::{
     GraphCache, GraphMeta, GraphPage, build_graph_cache_with, graph_meta, graph_page, graph_search,
     locate_commits,

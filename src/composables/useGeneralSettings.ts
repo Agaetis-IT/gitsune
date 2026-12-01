@@ -5,12 +5,22 @@ const RESTORE_KEY = "gitsune:restore-tabs";
 const TICKET_KEY = "gitsune:ticket-prefill";
 const FETCH_KEY = "gitsune:auto-fetch";
 const UPDATE_KEY = "gitsune:update-check";
+const DIFF_TERMINAL_KEY = "gitsune:difftool-in-terminal";
 
 function readFlag(key: string): boolean {
   try {
     return localStorage.getItem(key) !== "off";
   } catch {
     return true; // Storage unavailable: the default.
+  }
+}
+
+/** A flag that is off unless switched on. */
+function readOptIn(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "on";
+  } catch {
+    return false;
   }
 }
 
@@ -40,7 +50,14 @@ const ticketPrefill = ref(readFlag(TICKET_KEY));
 /** Look for a new version of the application once a day (on unless switched off). */
 const updateCheck = ref(readFlag(UPDATE_KEY));
 
+/** The external diff tool runs in the terminal chosen, for tools that print (off unless switched on). */
+const diffInTerminal = ref(readOptIn(DIFF_TERMINAL_KEY));
+
 export function useGeneralSettings() {
+  function setDiffInTerminal(value: boolean) {
+    diffInTerminal.value = value;
+    writeFlag(DIFF_TERMINAL_KEY, value);
+  }
   function setRestoreTabs(value: boolean) {
     restoreTabs.value = value;
     writeFlag(RESTORE_KEY, value);
@@ -71,5 +88,7 @@ export function useGeneralSettings() {
     setAutoFetchMinutes,
     updateCheck,
     setUpdateCheck,
+    diffInTerminal,
+    setDiffInTerminal,
   };
 }

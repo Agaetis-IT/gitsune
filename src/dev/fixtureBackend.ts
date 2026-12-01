@@ -390,7 +390,10 @@ export async function createFixtureBackend(): Promise<RepoBackend> {
       return { rows: rows.slice(0, limit), total: rows.length };
     },
     commitDetail: async (_repoId, commitId) => demoCommitDetail(commitId),
+    compareDetail: async (_repoId, _baseId, commitId) => demoCommitDetail(commitId),
     fileDiff: async (_repoId, _commitId, file, force) => demoFileDiff(file, force),
+    compareFileDiff: async (_repoId, _baseId, _commitId, file, force) =>
+      demoFileDiff(file, force),
     graph: async () => {
       const current = data;
       return {

@@ -189,6 +189,7 @@ export function createDemoRemote(hooks: Hooks) {
     openExternal: async (url: string) => void window.open(url, "_blank", "noopener"),
     openInEditor: async () => {},
     openInTerminal: async () => {},
+    openDifftool: async () => {},
     findPullRequest: async () => ({ state: "signedOut" as const }),
     defaultBranch: async () => "main" as string | null,
     createPullRequest: async () => 99,

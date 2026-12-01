@@ -217,6 +217,83 @@ pub fn open_terminal(os: Os, id: &str, dir: &Path) -> Result<Launch, String> {
     })
 }
 
+/// `text` as one word for `sh`: in single quotes, with the single quotes inside escaped.
+pub fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Opens a terminal in `dir` that runs `command` (a line for `sh`, or for the Windows shells).
+/// The window stays open afterwards so the output can be read.
+pub fn run_in_terminal(os: Os, id: &str, dir: &Path, command: &str) -> Result<Launch, String> {
+    if !terminals(os).iter().any(|t| t.id == id) {
+        return Err(format!("unknown terminal: {id}"));
+    }
+    let dir_text = dir.to_string_lossy();
+    let keep_open = "printf '\\n[Press Return to close]'; read _";
+    let line = format!("{command}; {keep_open}");
+    // What AppleScript reads as the text of a string.
+    let apple = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+    let in_dir = format!("cd {} && {line}", sh_quote(&dir_text));
+    Ok(match (os, id) {
+        (Os::Mac, "terminal") => Launch::new(
+            "osascript",
+            &[
+                "-e",
+                &format!(
+                    "tell application \"Terminal\" to do script \"{}\"",
+                    apple(&in_dir)
+                ),
+                "-e",
+                "tell application \"Terminal\" to activate",
+            ],
+        ),
+        (Os::Mac, "iterm") => Launch::new(
+            "osascript",
+            &[
+                "-e",
+                &format!(
+                    "tell application \"iTerm\" to create window with default profile command \"sh -c {}\"",
+                    apple(&sh_quote(&in_dir))
+                ),
+            ],
+        ),
+        (Os::Mac, _) => Launch::new(
+            "open",
+            &["-na", "Ghostty", "--args", "-e", "sh", "-c", &in_dir],
+        ),
+        (Os::Linux, "gnome-terminal") => Launch::new(
+            "gnome-terminal",
+            &[
+                &format!("--working-directory={dir_text}"),
+                "--",
+                "sh",
+                "-c",
+                &line,
+            ],
+        ),
+        (Os::Linux, "konsole") => Launch::new(
+            "konsole",
+            &["--workdir", &dir_text, "-e", "sh", "-c", &line],
+        ),
+        (Os::Linux, "kitty") => {
+            Launch::new("kitty", &["--directory", &dir_text, "sh", "-c", &line])
+        }
+        (Os::Linux, "alacritty") => Launch::new(
+            "alacritty",
+            &["--working-directory", &dir_text, "-e", "sh", "-c", &line],
+        ),
+        (Os::Linux, _) => Launch::new("xterm", &["-e", "sh", "-c", &line]).in_dir(dir),
+        // The Windows shells have no `read`: `/K` and `-NoExit` keep the window open.
+        (Os::Windows, "wt") => Launch::new("wt", &["-d", &dir_text, "cmd", "/K", command]),
+        (Os::Windows, "powershell") => Launch::new(
+            "cmd",
+            &["/C", "start", "powershell", "-NoExit", "-Command", command],
+        )
+        .in_dir(dir),
+        (Os::Windows, _) => Launch::new("cmd", &["/C", "start", "cmd", "/K", command]).in_dir(dir),
+    })
+}
+
 /// The home folder of the user.
 pub fn home_dir() -> String {
     std::env::var("HOME")
@@ -353,6 +430,32 @@ pub fn info(os: Os) -> PlatformInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sh_quote_keeps_one_word_whatever_it_contains() {
+        assert_eq!(sh_quote("a b"), "'a b'");
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+        assert_eq!(sh_quote("$(x)`y`"), "'$(x)`y`'");
+    }
+
+    #[test]
+    fn a_command_runs_in_the_terminal_chosen_and_the_window_stays_open() {
+        let dir = Path::new("/tmp/repo");
+        let linux = run_in_terminal(Os::Linux, "kitty", dir, "git difftool").unwrap();
+        assert_eq!(linux.program, "kitty");
+        assert_eq!(&linux.args[..4], ["--directory", "/tmp/repo", "sh", "-c"]);
+        assert!(linux.args[4].starts_with("git difftool; "));
+        assert!(linux.args[4].contains("read _"));
+
+        let mac = run_in_terminal(Os::Mac, "terminal", Path::new("/tmp/a b"), "git x").unwrap();
+        assert_eq!(mac.program, "osascript");
+        assert!(mac.args[1].contains("do script \"cd '/tmp/a b' && git x; "));
+
+        let windows = run_in_terminal(Os::Windows, "wt", dir, "git x").unwrap();
+        assert_eq!(windows.args, ["-d", "/tmp/repo", "cmd", "/K", "git x"]);
+
+        assert!(run_in_terminal(Os::Linux, "nope", dir, "git x").is_err());
+    }
 
     fn args(launch: &Launch) -> Vec<&str> {
         launch.args.iter().map(String::as_str).collect()

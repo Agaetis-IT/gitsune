@@ -9,6 +9,7 @@ import {
   type CommitDetail,
   type DeletedBranch,
   type DeletedTag,
+  type DifftoolTarget,
   type DirtyStrategy,
   type FileChange,
   type FileDiff,
@@ -226,6 +227,11 @@ export interface RepoTab {
   error: string;
   selected: number | null;
   selectedCommit: GraphRow | null;
+  /**
+   * The commit `selectedCommit` is compared with (the old side); `null` for the ordinary view
+   * of one commit against its parent.
+   */
+  compareBase: GraphRow | null;
   /** Vertical scroll of the graph, restored when coming back to the tab. */
   scrollTop: number;
   /** Incremented for each graph request so late answers can be ignored. */
@@ -1881,6 +1887,7 @@ export function createWorkspace(
         error: "",
         selected: null,
         selectedCommit: null,
+        compareBase: null,
         scrollTop: 0,
         request: 0,
         detail: null,
@@ -2271,6 +2278,7 @@ export function createWorkspace(
   function clearSelection(tab: RepoTab): void {
     tab.selected = null;
     tab.selectedCommit = null;
+    tab.compareBase = null;
     tab.detail = null;
     tab.detailLoading = false;
     tab.detailError = "";
@@ -2284,7 +2292,10 @@ export function createWorkspace(
     tab.detailLoading = true;
     tab.detailError = "";
     try {
-      const detail = await backend.commitDetail(tab.id, commitId);
+      const base = tab.compareBase;
+      const detail = base
+        ? await backend.compareDetail(tab.id, base.id, commitId)
+        : await backend.commitDetail(tab.id, commitId);
       if (request === tab.detailRequest) tab.detail = detail;
     } catch (error) {
       if (request === tab.detailRequest) tab.detailError = message(error);
@@ -2308,6 +2319,34 @@ export function createWorkspace(
     if (commit && tab.selectedCommit?.id !== commit.id) {
       tab.selectedCommit = commit;
       void loadDetail(tab, commit.id);
+    }
+  }
+
+  /**
+   * Compares the selected commit with another one: the older of the two is the old side, so
+   * the files listed are what changed from the older to the newer. Without a selected commit,
+   * or with the same one, the row is simply selected.
+   */
+  function compare(tab: RepoTab, commit: GraphRow): void {
+    const current = tab.selectedCommit;
+    if (!current || current.id === commit.id) return select(tab, commit.row, commit);
+    const [base, target] = commit.time < current.time ? [commit, current] : [current, commit];
+    tab.wip = false;
+    tab.workDiff = null;
+    clearSelection(tab);
+    tab.selected = target.row;
+    tab.selectedCommit = target;
+    tab.compareBase = base;
+    void loadDetail(tab, target.id);
+  }
+
+  /** Leaves the comparison and shows the commit alone again. */
+  function endCompare(tab: RepoTab): void {
+    const target = tab.selectedCommit;
+    if (tab.compareBase && target) {
+      tab.compareBase = null;
+      tab.openFile = null;
+      void loadDetail(tab, target.id);
     }
   }
 
@@ -2372,6 +2411,15 @@ export function createWorkspace(
   /** Diff of the open file of the selected commit. */
   function fileDiff(tab: RepoTab, force = false): Promise<FileDiff> {
     if (!tab.selectedCommit || !tab.openFile) return Promise.reject(new Error("no file selected"));
+    if (tab.compareBase) {
+      return backend.compareFileDiff(
+        tab.id,
+        tab.compareBase.id,
+        tab.selectedCommit.id,
+        tab.openFile,
+        force,
+      );
+    }
     return backend.fileDiff(tab.id, tab.selectedCommit.id, tab.openFile, force);
   }
 
@@ -2654,6 +2702,28 @@ export function createWorkspace(
     }
   }
 
+  /**
+   * Shows the open diff in the diff tool of the git configuration: the working tree file, the
+   * file of the commit, or of the comparison. Runs in `terminal` when one is given.
+   */
+  async function openDifftool(tab: RepoTab, terminal: string | null): Promise<void> {
+    const work = tab.workDiff;
+    const target: DifftoolTarget = work
+      ? { id: null, base: null, staged: work.area === "staged", path: work.entry.path }
+      : {
+          id: tab.selectedCommit?.id ?? null,
+          base: tab.compareBase?.id ?? null,
+          staged: false,
+          path: tab.openFile?.path ?? null,
+        };
+    if (!work && !target.id) return;
+    try {
+      await backend.openDifftool(tab.id, target, terminal);
+    } catch (error) {
+      notify("error", message(error));
+    }
+  }
+
   /** Opens a terminal in the repository. */
   async function openInTerminal(tab: RepoTab, terminal: string): Promise<void> {
     try {
@@ -2808,6 +2878,8 @@ export function createWorkspace(
     toggleRefs,
     toggleKind,
     select,
+    compare,
+    endCompare,
     openFile,
     fileDiff,
     search,
@@ -2822,6 +2894,7 @@ export function createWorkspace(
     openPullRequest,
     openInEditor,
     openInTerminal,
+    openDifftool,
   };
 }
 

@@ -214,6 +214,8 @@
 /* Fonts and base size set by the theme; without them the defaults of the application. */
 html {
   font-size: var(--app-font-size, 16px);
+  /* No rubber-band: scrolling a list past its end must not move the whole window content. */
+  overscroll-behavior: none;
 }
 body {
   font-family: var(--app-font-ui, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);

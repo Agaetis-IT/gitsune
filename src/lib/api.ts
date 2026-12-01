@@ -318,6 +318,16 @@ export const openInEditor = (repoId: string, editor: string, path: string | null
   gitInvoke<void>("open_in_editor", { repoId, editor, path });
 export const openInTerminal = (repoId: string, terminal: string) =>
   gitInvoke<void>("open_in_terminal", { repoId, terminal });
+/** What `git difftool` shows: a commit, two commits, or the working tree (no `id`). */
+export interface DifftoolTarget {
+  id: string | null;
+  base: string | null;
+  staged: boolean;
+  path: string | null;
+}
+/** Opens the diff tool of the git configuration; in `terminal` when given (tools that print). */
+export const openDifftool = (repoId: string, target: DifftoolTarget, terminal: string | null) =>
+  gitInvoke<void>("open_difftool", { repoId, ...target, terminal });
 /** Whether the user is signed in with the command line tool of a host (`az`, `gh`). */
 export interface HostStatus {
   host: string;
@@ -393,6 +403,20 @@ export const getGraphPage = (repoId: string, cursor: number, limit: number) =>
 
 export const getCommitDetail = (repoId: string, id: string) =>
   invoke<CommitDetail>("get_commit_detail", { repoId, id });
+
+/** What changes from commit `base` to commit `id`. */
+export const getCompareDetail = (repoId: string, base: string, id: string) =>
+  invoke<CommitDetail>("get_compare_detail", { repoId, base, id });
+
+/** Diff of a file between two commits (`base` is the old side). */
+export const getCompareFileDiff = (
+  repoId: string,
+  base: string,
+  id: string,
+  path: string,
+  oldPath: string | null,
+  force: boolean,
+) => invoke<FileDiff>("get_compare_file_diff", { repoId, base, id, path, oldPath, force });
 
 /** Diff of a file of a commit; files over 1 MiB are only diffed with `force`. */
 export const getFileDiff = (

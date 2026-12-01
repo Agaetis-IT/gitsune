@@ -69,6 +69,8 @@ const emit = defineEmits<{
   /** Right click on a ref label, a commit row or a lane line (positions are window coordinates). */
   contextMenu: [target: GraphContextTarget];
   select: [row: GraphRow];
+  /** Shift, Cmd or Ctrl click on a commit while another one is selected. */
+  compare: [row: GraphRow];
   /** Double click on a ref label (`ref` set) or on a commit row. */
   activate: [target: { commit: GraphRow; ref: RefInfo | null }];
   /** The pull request badge of a branch label was clicked. */
@@ -412,7 +414,13 @@ function onClick(event: MouseEvent) {
     }
   }
   emit("laneClick", null);
-  if (row !== null) select(row);
+  if (row === null) return;
+  const data = cache.getRow(row);
+  if ((event.shiftKey || event.metaKey || event.ctrlKey) && data && props.selected !== null) {
+    emit("compare", data);
+    return;
+  }
+  select(row);
 }
 
 function onContextMenu(event: MouseEvent) {

@@ -7,6 +7,10 @@ describe("languageForPath", () => {
     expect(languageForPath("App.VUE")).toBe("xml");
     expect(languageForPath("Cargo.toml")).toBe("ini");
     expect(languageForPath("a/b/c.rs")).toBe("rust");
+    expect(languageForPath("app/models/user.rb")).toBe("ruby");
+    expect(languageForPath("lib/tasks/db.rake")).toBe("ruby");
+    expect(languageForPath("Gemfile")).toBe("ruby");
+    expect(languageForPath("docker/Dockerfile")).toBe("dockerfile");
   });
 
   it("returns null for unknown files, dotfiles and files without extension", () => {
@@ -24,6 +28,11 @@ describe("highlighterFor", () => {
     expect(html).toContain('<span class="hljs-keyword">const</span>');
     expect(html).toContain("&lt;b&gt;");
     expect(html).not.toContain("<b>");
+  });
+
+  it("highlights ruby", async () => {
+    const highlight = await highlighterFor("user.rb");
+    expect(highlight?.("def name; end")).toContain('<span class="hljs-keyword">def</span>');
   });
 
   it("returns null when the language is not known", async () => {

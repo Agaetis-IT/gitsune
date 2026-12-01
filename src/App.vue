@@ -561,7 +561,17 @@ watch(
 const settings = useSettings();
 const diagnostics = useDiagnostics();
 const updates = useUpdates();
-const { ticketPrefill, autoFetchMinutes, updateCheck } = useGeneralSettings();
+const { ticketPrefill, autoFetchMinutes, updateCheck, diffInTerminal } = useGeneralSettings();
+
+/** The open diff in the external diff tool (in the terminal chosen, if the setting says so). */
+function openExternalDiff() {
+  if (active.value) {
+    void workspace.openDifftool(
+      active.value,
+      diffInTerminal.value ? integrations.terminal.value : null,
+    );
+  }
+}
 
 // ---------- the fetch made in the background ----------
 
@@ -1103,6 +1113,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             @update:scroll-top="active.scrollTop = $event"
             @update:top-commit="active.topAnchor = $event"
             @select="workspace.select(active, $event.row, $event)"
+            @compare="workspace.compare(active, $event)"
             @error="active.error = $event"
           />
           <button
@@ -1171,6 +1182,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                   : workspace.unstageLines(active!, active!.workDiff!.entry.path, id, lines),
             }"
             :blame="{ load: () => workspace.blame(active!, null, active!.workDiff!.entry.path) }"
+            :external="openExternalDiff"
             @open-commit="revealCommit"
             @close="workspace.closeWorkDiff(active)"
           />
@@ -1186,6 +1198,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
               load: () =>
                 workspace.blame(active!, active!.selectedCommit!.id, active!.openFile!.path),
             }"
+            :external="openExternalDiff"
             @open-commit="revealCommit"
             @close="workspace.openFile(active, null)"
           />
@@ -1203,12 +1216,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         <CommitPanel
           v-else
           :commit="active.selectedCommit"
+          :base="active.compareBase"
           :detail="active.detail"
           :loading="active.detailLoading"
           :error="active.detailError"
           :open-path="active.openFile?.path ?? null"
           :hosted="active.hosted"
           @open-file="workspace.openFile(active, $event)"
+          @end-compare="workspace.endCompare(active)"
           @open-ticket="workspace.openTicket(active, $event)"
         />
       </div>

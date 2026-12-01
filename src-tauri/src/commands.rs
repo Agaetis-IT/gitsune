@@ -263,6 +263,38 @@ pub async fn get_commit_detail(
     git::commit_detail(&registry.get(&repo_id)?, &id)
 }
 
+/// What changes between two commits: the files of `id` as compared with `base`.
+#[tauri::command]
+pub async fn get_compare_detail(
+    repo_id: String,
+    base: String,
+    id: String,
+    registry: State<'_, RepoRegistry>,
+) -> Result<CommitDetail, String> {
+    git::compare_detail(&registry.get(&repo_id)?, &base, &id)
+}
+
+/// Diff of one file between two commits.
+#[tauri::command]
+pub async fn get_compare_file_diff(
+    repo_id: String,
+    base: String,
+    id: String,
+    path: String,
+    old_path: Option<String>,
+    force: bool,
+    registry: State<'_, RepoRegistry>,
+) -> Result<FileDiff, String> {
+    git::compare_file_diff(
+        &registry.get(&repo_id)?,
+        &base,
+        &id,
+        &path,
+        old_path.as_deref(),
+        force,
+    )
+}
+
 /// Diff of one file of a commit. Large files are only diffed when `force` is set.
 #[tauri::command]
 pub async fn get_file_diff(
@@ -971,6 +1003,54 @@ pub async fn open_in_editor(
         };
         let launch = crate::platform::open_editor(os, &editor, &target).map_err(GitError::other)?;
         crate::platform::launch(&launch).map_err(GitError::other)
+    })
+}
+
+/// Shows a change in the diff tool of the user's git configuration (`git difftool`): the commit
+/// `id` against its parent, `id` against `base`, or the working tree (`staged`: the index). With
+/// a `terminal`, the tool runs in that terminal (for tools that print, like difftastic); without,
+/// it is started on its own, which suits the ones with a window.
+#[tauri::command]
+pub async fn open_difftool(
+    repo_id: String,
+    base: Option<String>,
+    id: Option<String>,
+    staged: bool,
+    path: Option<String>,
+    terminal: Option<String>,
+    registry: State<'_, RepoRegistry>,
+) -> Result<(), GitError> {
+    let os = crate::platform::Os::current();
+    let args =
+        crate::external::difftool_args(base.as_deref(), id.as_deref(), staged, path.as_deref())
+            .map_err(GitError::other)?;
+    with_ctx(&registry, &repo_id, |ctx| match terminal.as_deref() {
+        Some(terminal) => {
+            let quote = |arg: &String| match os {
+                crate::platform::Os::Windows => format!("\"{arg}\""),
+                _ => crate::platform::sh_quote(arg),
+            };
+            let line = format!(
+                "git {}",
+                args.iter().map(quote).collect::<Vec<_>>().join(" ")
+            );
+            let launch = crate::platform::run_in_terminal(os, terminal, ctx.workdir, &line)
+                .map_err(GitError::other)?;
+            crate::platform::launch(&launch).map_err(GitError::other)
+        }
+        None => {
+            let mut child = std::process::Command::new("git")
+                .args(&args)
+                .current_dir(ctx.workdir)
+                .env("PATH", git::tool_path())
+                .spawn()
+                .map_err(|error| GitError::other(format!("could not start git: {error}")))?;
+            // Wait for the tool in the background so that it does not stay a zombie.
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(())
+        }
     })
 }
 

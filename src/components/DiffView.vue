@@ -31,6 +31,8 @@ const props = defineProps<{
   } | null;
   /** Reads who wrote each line; when set, a *Blame* button swaps the diff for that view. */
   blame?: { load: () => Promise<Blame> } | null;
+  /** Shows the change in the external diff tool of the user; when set, a button offers it. */
+  external?: (() => void) | null;
   /** Small label next to the path (e.g. "Staged changes"). */
   heading?: string;
 }>();
@@ -236,6 +238,15 @@ const marker = { add: "+", delete: "-", context: " " } as const;
         @click="toggleBlame"
       >
         Blame
+      </Button>
+      <Button
+        v-if="external"
+        size="sm"
+        variant="outline"
+        title="Open this change in the diff tool of your git configuration (git difftool)"
+        @click="external()"
+      >
+        External tool
       </Button>
       <div class="flex gap-1" role="group" aria-label="Diff layout">
         <Button

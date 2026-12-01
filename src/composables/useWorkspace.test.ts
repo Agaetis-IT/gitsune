@@ -149,6 +149,7 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
     openExternal: vi.fn(async () => {}),
     openInEditor: vi.fn(async () => {}),
     openInTerminal: vi.fn(async () => {}),
+    openDifftool: vi.fn(async () => {}),
     findPullRequest: vi.fn(async () => ({ state: "signedOut" as const })),
     listPullRequests: vi.fn(async () => ({ state: "signedOut" as const })),
     defaultBranch: vi.fn(async () => "main" as string | null),
@@ -285,11 +286,13 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
     onRemoteProgress: async () => () => {},
     onAskpass: async () => () => {},
     commitDetail: async (_repoId, id) => detailFor(id),
+    compareDetail: async (_repoId, _base, id) => detailFor(id),
     refs: async () => REFS,
     locate: async (_repoId, ids) => ids.map(() => null),
     onRepoChanged: async () => () => {},
     search: async (_repoId, query) => searchFor(query),
     fileDiff: async (_repoId, id, file, force) => diffFor(id, file, force),
+    compareFileDiff: async (_repoId, _base, id, file, force) => diffFor(id, file, force),
     graph: async (id, hidden) => {
       graphCalls.push({ id, hidden });
       const source: GraphSource = {
@@ -783,6 +786,41 @@ describe("commit details and open file", () => {
 
     workspace.openFile(tab, null);
     expect(tab.openFile).toBeNull();
+  });
+
+  it("compares two commits with the older one as the old side", async () => {
+    const compareDetail = vi.fn(async (_r: string, _base: string, id: string) => detailFor(id));
+    const compareFileDiff = vi.fn(
+      async (_r: string, _base: string, id: string, file: FileChange, force: boolean) =>
+        diffFor(id, file, force),
+    );
+    const { workspace } = setup({ compareDetail, compareFileDiff });
+    await workspace.openPath("/fake/a");
+    const tab = workspace.tabs.value[0];
+
+    const newer = { ...commitRow(2), time: 2_000 };
+    const older = { ...commitRow(7), time: 1_000 };
+    workspace.compare(tab, older); // nothing selected yet: a plain selection
+    expect(tab.compareBase).toBeNull();
+    expect(tab.selectedCommit?.id).toBe("id-7");
+
+    workspace.compare(tab, newer);
+    expect(tab.compareBase?.id).toBe("id-7");
+    expect(tab.selectedCommit?.id).toBe("id-2");
+    await vi.waitFor(() => expect(tab.detail?.id).toBe("id-2"));
+    expect(compareDetail).toHaveBeenCalledWith("/fake/a", "id-7", "id-2");
+
+    workspace.openFile(tab, FILE);
+    await workspace.fileDiff(tab);
+    expect(compareFileDiff).toHaveBeenCalledWith("/fake/a", "id-7", "id-2", FILE, false);
+
+    workspace.endCompare(tab);
+    expect(tab.compareBase).toBeNull();
+    expect(tab.openFile).toBeNull();
+
+    workspace.compare(tab, older);
+    workspace.select(tab, 9); // another commit leaves the comparison
+    expect(tab.compareBase).toBeNull();
   });
 
   it("drops the selection when the graph is rebuilt", async () => {
@@ -3747,5 +3785,29 @@ describe("opening things outside the application", () => {
     expect(lastOf(workspace.notices.value)?.text).toContain("could not open Zed");
     await workspace.openInTerminal(tab, "terminal");
     expect(backend.openInTerminal).toHaveBeenCalledWith("/fake/alpha", "terminal");
+  });
+
+  it("opens the diff tool for a commit, a comparison and a working tree file", async () => {
+    const { workspace, backend } = setup();
+    await workspace.openPath("/fake/alpha");
+    const tab = workspace.active.value!;
+
+    await workspace.openDifftool(tab, null); // nothing selected: nothing to show
+    expect(backend.openDifftool).not.toHaveBeenCalled();
+
+    workspace.select(tab, 3, commitRow(3));
+    workspace.openFile(tab, FILE);
+    await workspace.openDifftool(tab, "iterm");
+    expect(backend.openDifftool).toHaveBeenLastCalledWith(
+      "/fake/alpha",
+      { id: "id-3", base: null, staged: false, path: FILE.path },
+      "iterm",
+    );
+
+    workspace.compare(tab, { ...commitRow(8), time: 10 });
+    workspace.openFile(tab, FILE);
+    await workspace.openDifftool(tab, null);
+    const call = vi.mocked(backend.openDifftool).mock.lastCall;
+    expect(call?.[1]).toMatchObject({ base: "id-8", id: "id-3" });
   });
 });

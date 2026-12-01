@@ -57,6 +57,7 @@ import {
   type CheckoutTarget,
   type DeletedBranch,
   type DeletedTag,
+  type DifftoolTarget,
   type DirtyStrategy,
   checkoutTarget,
   createBranch,
@@ -69,6 +70,7 @@ import {
   openExternal,
   openInEditor,
   openInTerminal,
+  openDifftool,
   findPullRequest,
   listPullRequests,
   defaultBranch,
@@ -132,6 +134,8 @@ import {
   blameFile,
   unstagePaths,
   getCommitDetail,
+  getCompareDetail,
+  getCompareFileDiff,
   getFileDiff,
   getGraphMeta,
   type CommitDetail,
@@ -166,6 +170,8 @@ export interface RepoBackend {
   graph(repoId: string, hiddenRefs: string[]): Promise<GraphSource>;
   /** Message and changed files of a commit. */
   commitDetail(repoId: string, commitId: string): Promise<CommitDetail>;
+  /** Changed files from commit `baseId` to commit `commitId`. */
+  compareDetail(repoId: string, baseId: string, commitId: string): Promise<CommitDetail>;
   /** Every ref of the repository (to refresh the sidebar). */
   refs(repoId: string): Promise<RefInfo[]>;
   /** Rows of these commits in the current graph (`null` when a commit is not in it). */
@@ -334,6 +340,8 @@ export interface RepoBackend {
   openInEditor(repoId: string, editor: string, path: string | null): Promise<void>;
   /** Opens a terminal in the repository. */
   openInTerminal(repoId: string, terminal: string): Promise<void>;
+  /** Shows a change in the git diff tool of the user, in `terminal` when given. */
+  openDifftool(repoId: string, target: DifftoolTarget, terminal: string | null): Promise<void>;
   /** The open pull request of a branch (needs the token of the host). */
   findPullRequest(repo: HostedRepo, branch: string): Promise<PullRequestLookup>;
   /** Every open pull request of the repository, with review and build state. */
@@ -405,6 +413,14 @@ export interface RepoBackend {
   search(repoId: string, query: string, limit: number): Promise<SearchResult>;
   /** Diff of one file of a commit; `force` allows files over the automatic size limit. */
   fileDiff(repoId: string, commitId: string, file: FileChange, force: boolean): Promise<FileDiff>;
+  /** Diff of one file between commit `baseId` (old side) and commit `commitId`. */
+  compareFileDiff(
+    repoId: string,
+    baseId: string,
+    commitId: string,
+    file: FileChange,
+    force: boolean,
+  ): Promise<FileDiff>;
 }
 
 export const isTauri = (): boolean => "__TAURI_INTERNALS__" in window;
@@ -453,6 +469,7 @@ export const tauriBackend: RepoBackend = {
   openExternal,
   openInEditor,
   openInTerminal,
+  openDifftool,
   findPullRequest,
   listPullRequests,
   defaultBranch,
@@ -518,6 +535,7 @@ export const tauriBackend: RepoBackend = {
   deleteTag,
   restoreTag,
   commitDetail: getCommitDetail,
+  compareDetail: getCompareDetail,
   search: searchCommits,
   refs: listRefs,
   locate: locateCommits,
@@ -525,4 +543,6 @@ export const tauriBackend: RepoBackend = {
     listen<{ repoId: string }>("repo-changed", (event) => handler(event.payload.repoId)),
   fileDiff: (repoId, commitId, file, force) =>
     getFileDiff(repoId, commitId, file.path, file.oldPath, force),
+  compareFileDiff: (repoId, baseId, commitId, file, force) =>
+    getCompareFileDiff(repoId, baseId, commitId, file.path, file.oldPath, force),
 };
