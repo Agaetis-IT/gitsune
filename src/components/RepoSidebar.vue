@@ -36,7 +36,7 @@ const emit = defineEmits<{
   refMenu: [ref: RefInfo, x: number, y: number];
   jump: [row: number];
   /** The pull request badge of a branch was clicked. */
-  openPr: [id: number];
+  openPr: [id: number, x: number, y: number];
   openWorktree: [tree: Worktree];
   createWorktree: [];
   /** The button of the remotes group: add, rename or remove a remote. */
@@ -299,7 +299,7 @@ function onRefClick(ref: RefInfo) {
               class="shrink-0 rounded p-1"
               :title="badgeOf(row.ref)?.title"
               :aria-label="badgeOf(row.ref)?.title"
-              @click="emit('openPr', badgeOf(row.ref)!.id)"
+              @click="emit('openPr', badgeOf(row.ref)!.id, $event.clientX, $event.clientY)"
             >
               <svg
                 viewBox="0 0 24 24"

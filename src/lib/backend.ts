@@ -76,6 +76,7 @@ import {
   openDifftool,
   findPullRequest,
   listPullRequests,
+  pullRequestChecks,
   defaultBranch,
   createPullRequest,
   commitsBetween,
@@ -91,6 +92,7 @@ import {
   type AutoFetchResult,
   type NewPullRequest,
   type PullRequestList,
+  type PrCheck,
   type RangeCommit,
   type Worktree,
   type PullRequestLookup,
@@ -360,6 +362,8 @@ export interface RepoBackend {
   findPullRequest(repo: HostedRepo, branch: string): Promise<PullRequestLookup>;
   /** Every open pull request of the repository, with review and build state. */
   listPullRequests(repo: HostedRepo): Promise<PullRequestList>;
+  /** The checks of one pull request (GitHub and Azure DevOps). */
+  pullRequestChecks(repo: HostedRepo, id: number): Promise<PrCheck[]>;
   /** The default branch of the repository on its host; `null` when not signed in. */
   defaultBranch(repo: HostedRepo): Promise<string | null>;
   /** Creates a pull request and returns its number. */
@@ -499,6 +503,7 @@ export const tauriBackend: RepoBackend = {
   openDifftool,
   findPullRequest,
   listPullRequests,
+  pullRequestChecks,
   defaultBranch,
   createPullRequest,
   commitsBetween,

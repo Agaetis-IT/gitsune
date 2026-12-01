@@ -25,6 +25,7 @@ import CommitPanel from "@/components/CommitPanel.vue";
 import DiffView from "@/components/DiffView.vue";
 import IdentityDialog from "@/components/IdentityDialog.vue";
 import LanePopover from "@/components/LanePopover.vue";
+import PrChecksPopover from "@/components/PrChecksPopover.vue";
 import SettingsButton from "@/components/SettingsButton.vue";
 import SettingsDialog from "@/components/SettingsDialog.vue";
 import DiagnosticsDialog from "@/components/DiagnosticsDialog.vue";
@@ -93,6 +94,21 @@ const { entries, active, activeBlank, activeId, diffMode, recentRepos, openError
 const graph = ref<InstanceType<typeof MetroGraph>>();
 const searchBar = ref<InstanceType<typeof SearchBar>>();
 const lanePopover = ref<{ lane: Lane; x: number; y: number } | null>(null);
+/** The pull request whose checks are shown, and where its badge was clicked (in the window). */
+const prChecks = ref<{ id: number; x: number; y: number } | null>(null);
+
+/** A pull request badge: its checks on GitHub and Azure DevOps, its page elsewhere. */
+function onPrBadge(id: number, x: number, y: number) {
+  const tab = active.value;
+  if (!tab) return;
+  lanePopover.value = null;
+  if (tab.hosted?.kind === "github" || tab.hosted?.kind === "azure") {
+    prChecks.value = { id, x, y };
+  } else {
+    void workspace.openPullRequestPage(tab, id);
+  }
+}
+watch(activeId, () => (prChecks.value = null));
 
 /** Name of the highlighted lane, for the chip in the toolbar. */
 const highlightName = computed(() => {
@@ -938,7 +954,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             @toggle-highlight="workspace.toggleHighlight(active, $event)"
             @jump="graph?.focusRow($event)"
             @ref-menu="(ref, x, y) => openRefMenu(ref, x, y, null)"
-            @open-pr="workspace.openPullRequestPage(active, $event)"
+            @open-pr="onPrBadge"
             @open-worktree="workspace.openWorktree($event)"
             @create-worktree="workspace.askCreateWorktree(active)"
             @manage-remotes="workspace.askRemotes(active)"
@@ -1174,7 +1190,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             :pr-badges="activePrBadges"
             :focus-author="active.focusAuthor"
             :compare-row="active.compareBase?.row ?? null"
-            @pr-click="workspace.openPullRequestPage(active, $event)"
+            @pr-click="onPrBadge($event.id, $event.x, $event.y)"
             @update:density="graphSettings.setDensity"
             @wip-click="workspace.selectWip(active)"
             @lane-click="lanePopover = $event"
@@ -1375,6 +1391,16 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
     <div v-if="!active" class="border-t p-1.5">
       <SettingsButton />
     </div>
+    <PrChecksPopover
+      v-if="prChecks && active"
+      :id="prChecks.id"
+      :pr="active.pullRequests.find((pr) => pr.id === prChecks!.id)"
+      :x="prChecks.x"
+      :y="prChecks.y"
+      :load="() => workspace.pullRequestChecks(active!, prChecks!.id)"
+      @open="workspace.openPullRequestPage(active, prChecks.id)"
+      @close="prChecks = null"
+    />
     <SettingsDialog />
     <NoticeHost />
   </div>

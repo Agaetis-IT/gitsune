@@ -4,6 +4,7 @@ import {
   type AuthorCount,
   type AutoFetchResult,
   type BranchPr,
+  type PrCheck,
   type Area,
   type CheckoutTarget,
   type CommitDetail,
@@ -2880,6 +2881,13 @@ export function createWorkspace(
   }
 
   /** Opens a pull request, from its number, in the browser. */
+  /** The checks of one pull request, read when the user opens them (GitHub and Azure DevOps). */
+  async function pullRequestChecks(tab: RepoTab, id: number): Promise<PrCheck[]> {
+    if (!tab.hosted) await loadHosted(tab);
+    if (!tab.hosted) throw new Error("This repository is not on a known host.");
+    return backend.pullRequestChecks(tab.hosted, id);
+  }
+
   async function openPullRequestPage(tab: RepoTab, id: number): Promise<void> {
     if (!tab.hosted) return;
     try {
@@ -3065,6 +3073,7 @@ export function createWorkspace(
     createPullRequest,
     describePullRequest,
     openPullRequestPage,
+    pullRequestChecks,
     openTicket,
     prefillTicket,
     ticketPrefill,

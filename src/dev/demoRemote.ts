@@ -1,6 +1,7 @@
 import {
   type AskpassEvent,
   GitCommandError,
+  type PrCheck,
   type PullStrategy,
   type PushOptions,
   type RemoteProgressEvent,
@@ -215,6 +216,18 @@ export function createDemoRemote(hooks: Hooks) {
         { branch: "main", id: 45, title: "Release", draft: false, review: "none" as const, checks: "none" as const },
       ],
     }),
+    pullRequestChecks: async (_repo: unknown, id: number): Promise<PrCheck[]> => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+      if (id === 44 || id === 45) return [];
+      return [
+        { name: "CI / build", state: "success", required: true, startedAt: minutesAgo(12), completedAt: minutesAgo(9) },
+        { name: "CI / test", state: id === 42 ? "failure" : id === 43 ? "pending" : "success", required: true, startedAt: minutesAgo(12), completedAt: id === 43 ? null : minutesAgo(4) },
+        { name: "CI / lint", state: "success", required: false, startedAt: minutesAgo(12), completedAt: minutesAgo(11) },
+        { name: "Deploy preview", state: "skipped", required: false, startedAt: null, completedAt: null },
+        { name: "ci/legacy-status", state: "success", required: false, startedAt: null, completedAt: null },
+      ];
+    },
     fetch: (_repoId: string, opId: string) =>
       track(opId, async (op) => {
         await play(opId, op, transfer("Receiving"));

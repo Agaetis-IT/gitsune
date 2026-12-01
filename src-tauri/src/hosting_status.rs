@@ -229,6 +229,165 @@ pub fn azure_checks(answer: &Value) -> Checks {
     }
 }
 
+/// The state of one check of a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckState {
+    Success,
+    Failure,
+    /// Queued or running.
+    Pending,
+    Skipped,
+    Cancelled,
+    /// Finished without a verdict (GitHub: neutral or stale).
+    Neutral,
+}
+
+/// One check (GitHub) or build policy (Azure DevOps) of a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrCheck {
+    pub name: String,
+    pub state: CheckState,
+    /// It must pass before the pull request can be merged.
+    pub required: bool,
+    /// ISO 8601, when the host tells.
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+const GITHUB_CHECKS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
+repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
+commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { \
+__typename \
+... on CheckRun { name status conclusion startedAt completedAt \
+isRequired(pullRequestNumber: $number) checkSuite { workflowRun { workflow { name } } } } \
+... on StatusContext { context state isRequired(pullRequestNumber: $number) } \
+} } } } } } } } }";
+
+fn optional_text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The checks of the last commit of a GitHub pull request, from the GraphQL answer.
+pub fn parse_github_checks(answer: &Value) -> Vec<PrCheck> {
+    answer
+        .pointer(
+            "/data/repository/pullRequest/commits/nodes/0/commit/statusCheckRollup/contexts/nodes",
+        )
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|node| {
+            let required = node
+                .get("isRequired")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match text(node, "__typename") {
+                "CheckRun" => {
+                    let state = if text(node, "status") != "COMPLETED" {
+                        CheckState::Pending
+                    } else {
+                        match text(node, "conclusion") {
+                            "SUCCESS" => CheckState::Success,
+                            "FAILURE" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED" => {
+                                CheckState::Failure
+                            }
+                            "CANCELLED" => CheckState::Cancelled,
+                            "SKIPPED" => CheckState::Skipped,
+                            _ => CheckState::Neutral,
+                        }
+                    };
+                    let job = text(node, "name");
+                    let name = match node
+                        .pointer("/checkSuite/workflowRun/workflow/name")
+                        .and_then(Value::as_str)
+                    {
+                        Some(workflow) if !workflow.is_empty() => format!("{workflow} / {job}"),
+                        _ => job.to_string(),
+                    };
+                    Some(PrCheck {
+                        name,
+                        state,
+                        required,
+                        started_at: optional_text(node, "startedAt"),
+                        completed_at: optional_text(node, "completedAt"),
+                    })
+                }
+                "StatusContext" => {
+                    let state = match text(node, "state") {
+                        "SUCCESS" => CheckState::Success,
+                        "FAILURE" | "ERROR" => CheckState::Failure,
+                        _ => CheckState::Pending,
+                    };
+                    Some(PrCheck {
+                        name: text(node, "context").to_string(),
+                        state,
+                        required,
+                        started_at: None,
+                        completed_at: None,
+                    })
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The build policies of an Azure DevOps pull request, from its policy evaluations.
+pub fn parse_azure_checks(answer: &Value) -> Vec<PrCheck> {
+    answer
+        .get("value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|evaluation| {
+            evaluation
+                .pointer("/configuration/type/displayName")
+                .and_then(Value::as_str)
+                == Some("Build")
+        })
+        .map(|evaluation| {
+            let state = match text(evaluation, "status") {
+                "approved" => CheckState::Success,
+                "rejected" | "broken" => CheckState::Failure,
+                "running" | "queued" => CheckState::Pending,
+                "notApplicable" => CheckState::Skipped,
+                _ => CheckState::Neutral,
+            };
+            let settings = evaluation.pointer("/configuration/settings");
+            let name = settings
+                .and_then(|s| optional_text(s, "displayName"))
+                .or_else(|| {
+                    evaluation
+                        .get("context")
+                        .and_then(|c| optional_text(c, "buildDefinitionName"))
+                })
+                .or_else(|| {
+                    settings
+                        .and_then(|s| s.get("buildDefinitionId"))
+                        .and_then(Value::as_u64)
+                        .map(|id| format!("Build {id}"))
+                })
+                .unwrap_or_else(|| "Build".to_string());
+            PrCheck {
+                name,
+                state,
+                required: evaluation
+                    .pointer("/configuration/isBlocking")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                started_at: optional_text(evaluation, "startedDate"),
+                completed_at: optional_text(evaluation, "completedDate"),
+            }
+        })
+        .collect()
+}
+
 fn get_json(agent: &ureq::Agent, url: &str, authorization: &str) -> Result<Value, ureq::Error> {
     agent
         .get(url)
@@ -238,6 +397,25 @@ fn get_json(agent: &ureq::Agent, url: &str, authorization: &str) -> Result<Value
         .call()?
         .body_mut()
         .read_json()
+}
+
+/// The policy evaluations of an Azure DevOps pull request.
+fn azure_evaluations(
+    agent: &ureq::Agent,
+    org: &str,
+    project: &str,
+    project_id: &str,
+    id: u64,
+    authorization: &str,
+) -> Result<Value, ureq::Error> {
+    let artifact = format!("vstfs:///CodeReview/CodeReviewId/{project_id}/{id}");
+    let url = format!(
+        "https://dev.azure.com/{}/{}/_apis/policy/evaluations?artifactId={}&api-version=7.1-preview.1",
+        encode(org, false),
+        encode(project, false),
+        encode(&artifact, false),
+    );
+    get_json(agent, &url, authorization)
 }
 
 fn azure_checks_of(
@@ -251,14 +429,7 @@ fn azure_checks_of(
     if project_id.is_empty() {
         return Checks::None;
     }
-    let artifact = format!("vstfs:///CodeReview/CodeReviewId/{project_id}/{id}");
-    let url = format!(
-        "https://dev.azure.com/{}/{}/_apis/policy/evaluations?artifactId={}&api-version=7.1-preview.1",
-        encode(org, false),
-        encode(project, false),
-        encode(&artifact, false),
-    );
-    get_json(agent, &url, authorization)
+    azure_evaluations(agent, org, project, project_id, id, authorization)
         .map(|answer| azure_checks(&answer))
         .unwrap_or(Checks::None)
 }
@@ -348,6 +519,75 @@ pub fn list_pull_requests(repo: &HostedRepo) -> Result<PullRequestList, String> 
         }
     };
     Ok(PullRequestList::Listed { items })
+}
+
+/// The checks of one pull request, asked when the user opens them. GitHub and Azure DevOps only.
+pub fn pull_request_checks(repo: &HostedRepo, id: u64) -> Result<Vec<PrCheck>, String> {
+    if matches!(repo, HostedRepo::Gitlab { .. }) {
+        return Err("The checks of a merge request are not shown for GitLab.".to_string());
+    }
+    let host = repo.host();
+    let access = match token_for(&host, crate::git::tool_path()) {
+        Ok(access) => access,
+        Err(CliError::Missing | CliError::SignedOut) => {
+            return Err(format!("Not signed in to {host}."));
+        }
+        Err(CliError::Failed(message)) => return Err(message),
+    };
+    let authorization = format!("Bearer {}", access.token);
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into();
+    let read_error = |error: ureq::Error| describe(&host, &error);
+
+    match repo {
+        HostedRepo::Github { owner, repo: name } => {
+            let body = json!({
+                "query": GITHUB_CHECKS_QUERY,
+                "variables": { "owner": owner, "name": name, "number": id },
+            });
+            let answer: Value = agent
+                .post("https://api.github.com/graphql")
+                .header("Authorization", &authorization)
+                .header("User-Agent", "gitsune")
+                .send_json(body)
+                .map_err(read_error)?
+                .body_mut()
+                .read_json()
+                .map_err(read_error)?;
+            if answer.pointer("/data/repository/pullRequest").is_none()
+                && let Some(message) = answer.pointer("/errors/0/message").and_then(Value::as_str)
+            {
+                return Err(format!("{host}: {message}"));
+            }
+            Ok(parse_github_checks(&answer))
+        }
+        HostedRepo::Azure {
+            org,
+            project,
+            repo: name,
+        } => {
+            let url = format!(
+                "https://dev.azure.com/{}/{}/_apis/git/repositories/{}/pullrequests/{id}?api-version=7.1",
+                encode(org, false),
+                encode(project, false),
+                encode(name, false),
+            );
+            let pr = get_json(&agent, &url, &authorization).map_err(read_error)?;
+            let project_id = pr
+                .pointer("/repository/project/id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if project_id.is_empty() {
+                return Ok(Vec::new());
+            }
+            let answer = azure_evaluations(&agent, org, project, project_id, id, &authorization)
+                .map_err(read_error)?;
+            Ok(parse_azure_checks(&answer))
+        }
+        HostedRepo::Gitlab { .. } => unreachable!(),
+    }
 }
 
 #[cfg(test)]
@@ -461,5 +701,78 @@ mod tests {
             serde_json::to_value(PullRequestList::SignedOut).unwrap()["state"],
             "signedOut"
         );
+    }
+
+    #[test]
+    fn github_checks_read_runs_and_statuses() {
+        let answer = json!({"data": {"repository": {"pullRequest": {"commits": {"nodes": [
+            {"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+                {"__typename": "CheckRun", "name": "test", "status": "COMPLETED",
+                 "conclusion": "FAILURE", "startedAt": "2026-01-01T10:00:00Z",
+                 "completedAt": "2026-01-01T10:03:00Z", "isRequired": true,
+                 "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+                {"__typename": "CheckRun", "name": "lint", "status": "IN_PROGRESS",
+                 "conclusion": null, "startedAt": "2026-01-01T10:00:00Z",
+                 "completedAt": null, "isRequired": false, "checkSuite": {"workflowRun": null}},
+                {"__typename": "CheckRun", "name": "deploy", "status": "COMPLETED",
+                 "conclusion": "SKIPPED", "isRequired": false},
+                {"__typename": "StatusContext", "context": "ci/legacy", "state": "SUCCESS",
+                 "isRequired": true},
+            ]}}}}
+        ]}}}}});
+        let checks = parse_github_checks(&answer);
+        assert_eq!(checks.len(), 4);
+        assert_eq!(checks[0].name, "CI / test");
+        assert_eq!(checks[0].state, CheckState::Failure);
+        assert!(checks[0].required);
+        assert_eq!(
+            checks[0].completed_at.as_deref(),
+            Some("2026-01-01T10:03:00Z")
+        );
+        assert_eq!(checks[1].name, "lint");
+        assert_eq!(checks[1].state, CheckState::Pending);
+        assert_eq!(checks[1].completed_at, None);
+        assert_eq!(checks[2].state, CheckState::Skipped);
+        assert_eq!(checks[3].name, "ci/legacy");
+        assert_eq!(checks[3].state, CheckState::Success);
+        assert!(checks[3].required);
+    }
+
+    #[test]
+    fn github_checks_tolerate_a_commit_without_checks() {
+        let answer = json!({"data": {"repository": {"pullRequest": {"commits": {"nodes": [
+            {"commit": {"statusCheckRollup": null}}
+        ]}}}}});
+        assert!(parse_github_checks(&answer).is_empty());
+    }
+
+    #[test]
+    fn azure_checks_keep_the_build_policies_only() {
+        let answer = json!({"value": [
+            {"status": "approved", "startedDate": "2026-01-01T10:00:00Z",
+             "completedDate": "2026-01-01T10:05:00Z",
+             "configuration": {"isBlocking": true, "type": {"displayName": "Build"},
+                               "settings": {"displayName": "PR build", "buildDefinitionId": 4}}},
+            {"status": "running", "configuration": {"isBlocking": false,
+              "type": {"displayName": "Build"}, "settings": {"buildDefinitionId": 9}},
+             "context": {"buildDefinitionName": "Nightly"}},
+            {"status": "queued", "configuration": {"type": {"displayName": "Build"},
+              "settings": {"buildDefinitionId": 12}}},
+            {"status": "approved", "configuration": {"isBlocking": true,
+              "type": {"displayName": "Minimum number of reviewers"}}},
+        ]});
+        let checks = parse_azure_checks(&answer);
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[0].name, "PR build");
+        assert_eq!(checks[0].state, CheckState::Success);
+        assert!(checks[0].required);
+        assert_eq!(
+            checks[0].started_at.as_deref(),
+            Some("2026-01-01T10:00:00Z")
+        );
+        assert_eq!(checks[1].name, "Nightly");
+        assert_eq!(checks[1].state, CheckState::Pending);
+        assert!(!checks[1].required);
+        assert_eq!(checks[2].name, "Build 12");
     }
 }
