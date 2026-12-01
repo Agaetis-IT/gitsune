@@ -1,16 +1,26 @@
 import { ref } from "vue";
-import { isAutoFetchChoice } from "@/lib/autoFetch";
+import { DEFAULT_AUTO_FETCH_MINUTES, isAutoFetchChoice } from "@/lib/autoFetch";
 
 const RESTORE_KEY = "gitsune:restore-tabs";
 const TICKET_KEY = "gitsune:ticket-prefill";
 const FETCH_KEY = "gitsune:auto-fetch";
 const UPDATE_KEY = "gitsune:update-check";
+const DIFF_TERMINAL_KEY = "gitsune:difftool-in-terminal";
 
 function readFlag(key: string): boolean {
   try {
     return localStorage.getItem(key) !== "off";
   } catch {
     return true; // Storage unavailable: the default.
+  }
+}
+
+/** A flag that is off unless switched on. */
+function readOptIn(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "on";
+  } catch {
+    return false;
   }
 }
 
@@ -26,21 +36,31 @@ function writeFlag(key: string, value: boolean): void {
 const restoreTabs = ref(readFlag(RESTORE_KEY));
 function readMinutes(): number {
   try {
-    const value = Number(localStorage.getItem(FETCH_KEY));
-    return isAutoFetchChoice(value) ? value : 0;
+    const raw = localStorage.getItem(FETCH_KEY);
+    // Never chosen: the default. A choice, "Never" included, is kept.
+    if (raw === null) return DEFAULT_AUTO_FETCH_MINUTES;
+    const value = Number(raw);
+    return isAutoFetchChoice(value) ? value : DEFAULT_AUTO_FETCH_MINUTES;
   } catch {
-    return 0;
+    return DEFAULT_AUTO_FETCH_MINUTES;
   }
 }
 
-/** Minutes between the automatic fetches; 0 (the default) switches them off. */
+/** Minutes between the automatic fetches (5 until chosen); 0 switches them off. */
 const autoFetchMinutes = ref(readMinutes());
 /** An empty commit box starts with the ticket of the branch (on unless switched off). */
 const ticketPrefill = ref(readFlag(TICKET_KEY));
 /** Look for a new version of the application once a day (on unless switched off). */
 const updateCheck = ref(readFlag(UPDATE_KEY));
 
+/** The external diff tool runs in the terminal chosen, for tools that print (off unless switched on). */
+const diffInTerminal = ref(readOptIn(DIFF_TERMINAL_KEY));
+
 export function useGeneralSettings() {
+  function setDiffInTerminal(value: boolean) {
+    diffInTerminal.value = value;
+    writeFlag(DIFF_TERMINAL_KEY, value);
+  }
   function setRestoreTabs(value: boolean) {
     restoreTabs.value = value;
     writeFlag(RESTORE_KEY, value);
@@ -71,5 +91,7 @@ export function useGeneralSettings() {
     setAutoFetchMinutes,
     updateCheck,
     setUpdateCheck,
+    diffInTerminal,
+    setDiffInTerminal,
   };
 }

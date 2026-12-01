@@ -54,6 +54,8 @@ pub fn commits_between(ctx: &OpCtx, base: &str, head: &str) -> Result<Vec<RangeC
 #[serde(rename_all = "camelCase")]
 pub struct AuthorCount {
     pub name: String,
+    /// The first address seen for this person (for a `Co-authored-by` line).
+    pub email: String,
     pub count: usize,
 }
 
@@ -68,7 +70,7 @@ pub fn list_authors(ctx: &OpCtx) -> Result<Vec<AuthorCount>, GitError> {
     let limit = format!("-n{MAX_AUTHOR_SCAN}");
     let output = ctx.runner().run_raw(
         ctx.workdir,
-        &["log", "--all", "--format=%an", &limit, "--"],
+        &["log", "--all", "--format=%an%x1f%ae", &limit, "--"],
         RunOptions::background(),
     )?;
     if output.code != 0 {
@@ -87,7 +89,12 @@ fn person_key(name: &str) -> String {
 
 fn count_authors(text: &str) -> Vec<AuthorCount> {
     let mut order: Vec<(String, AuthorCount)> = Vec::new();
-    for name in text.lines().map(str::trim).filter(|n| !n.is_empty()) {
+    for line in text.lines() {
+        let (name, email) = line.split_once('\u{1f}').unwrap_or((line, ""));
+        let (name, email) = (name.trim(), email.trim());
+        if name.is_empty() {
+            continue;
+        }
         let key = person_key(name);
         match order.iter_mut().find(|(k, _)| *k == key) {
             Some((_, entry)) => entry.count += 1,
@@ -95,6 +102,7 @@ fn count_authors(text: &str) -> Vec<AuthorCount> {
                 key,
                 AuthorCount {
                     name: name.to_string(),
+                    email: email.to_string(),
                     count: 1,
                 },
             )),
@@ -112,16 +120,20 @@ mod tests {
 
     #[test]
     fn authors_are_counted_by_person_and_sorted() {
-        let authors = count_authors("Ada Lovelace\nbob\nada  lovelace\n\nBob\nBob\n");
+        let text = "Dana Fakename\u{1f}dana@example.com\nbob\u{1f}bob@example.com\n\
+                    dana  fakename\u{1f}other@example.com\n\nBob\u{1f}b@example.com\nBob\n";
+        let authors = count_authors(text);
         assert_eq!(
             authors,
             vec![
                 AuthorCount {
                     name: "bob".into(),
+                    email: "bob@example.com".into(),
                     count: 3
                 },
                 AuthorCount {
-                    name: "Ada Lovelace".into(),
+                    name: "Dana Fakename".into(),
+                    email: "dana@example.com".into(),
                     count: 2
                 },
             ]

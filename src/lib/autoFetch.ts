@@ -3,6 +3,9 @@ import type { BranchUpdate } from "./api";
 /** The intervals offered in the settings, in minutes; 0 switches the automatic fetch off. */
 export const AUTO_FETCH_CHOICES = [0, 1, 5, 15, 30] as const;
 
+/** The interval used until the user chooses one. */
+export const DEFAULT_AUTO_FETCH_MINUTES = 5;
+
 export const isAutoFetchChoice = (value: number): boolean =>
   (AUTO_FETCH_CHOICES as readonly number[]).includes(value);
 
@@ -34,6 +37,17 @@ export function dueForFetch<T extends FetchCandidate>(
       !tab.busy &&
       now - tab.autoFetchedAt >= minutes * 60_000,
   );
+}
+
+/**
+ * What a fetch brought to the branch checked out, for a notice that offers to pull it; `null`
+ * when that branch did not move.
+ */
+export function headUpdate(
+  headBranch: string | null,
+  updates: readonly BranchUpdate[],
+): BranchUpdate | null {
+  return updates.find((update) => update.branch === headBranch && update.newCommits > 0) ?? null;
 }
 
 /** The notification for what a fetch brought: one line for the whole repository. */

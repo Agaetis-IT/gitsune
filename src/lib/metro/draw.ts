@@ -33,6 +33,8 @@ export interface DrawInput {
   theme: Theme;
   getRow: (row: number) => GraphRow | undefined;
   selectedRow: number | null;
+  /** The commit the selected one is compared with: tinted, with a hollow bar. */
+  compareRow?: number | null;
   hoverRow: number | null;
   /** The commit HEAD points at: its row is tinted so the current position is always visible. */
   headRow: number | null;
@@ -225,6 +227,7 @@ function drawBands(input: DrawInput, range: Range): void {
   }
   band(input.hoverRow, 0.05);
   band(input.selectedRow, 0.1);
+  band(input.compareRow ?? null, 0.1);
 
   // Where the user is: a tinted row with a bar in the color of its branch.
   if (input.headRow !== null && input.headRow >= range.first && input.headRow <= range.last) {
@@ -249,6 +252,18 @@ function drawBands(input: DrawInput, range: Range): void {
     const lane = row ? input.meta.lanes[row.lane] : undefined;
     ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
     ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, 3, m.rowH);
+  }
+
+  // The other end of a comparison: an outlined bar, so it reads apart from the selection.
+  const compareRow = input.compareRow ?? null;
+  if (compareRow !== null && compareRow >= range.first && compareRow <= range.last) {
+    const row = input.getRow(compareRow);
+    const lane = row ? input.meta.lanes[row.lane] : undefined;
+    ctx.strokeStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    ctx.strokeRect(0.5, rowTop(compareRow, m) - scrollTop + 0.5, width - 1, m.rowH - 1);
+    ctx.setLineDash([]);
   }
 }
 

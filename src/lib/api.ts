@@ -290,6 +290,8 @@ export interface AutoFetchResult {
 /** An author of the repository and how many commits they wrote. */
 export interface AuthorCount {
   name: string;
+  /** The first address seen for this person. */
+  email: string;
   count: number;
 }
 
@@ -318,6 +320,22 @@ export const openInEditor = (repoId: string, editor: string, path: string | null
   gitInvoke<void>("open_in_editor", { repoId, editor, path });
 export const openInTerminal = (repoId: string, terminal: string) =>
   gitInvoke<void>("open_in_terminal", { repoId, terminal });
+/**
+ * What `git difftool` shows: a commit against its parent or `base`, a commit against the working
+ * tree (`worktree`), or without `id` the working tree (`staged`: the index against HEAD).
+ */
+export interface DifftoolTarget {
+  id: string | null;
+  base: string | null;
+  worktree: boolean;
+  staged: boolean;
+  path: string | null;
+  /** The previous name of a renamed file. */
+  oldPath: string | null;
+}
+/** Opens the diff tool of the git configuration; in `terminal` when given (tools that print). */
+export const openDifftool = (repoId: string, target: DifftoolTarget, terminal: string | null) =>
+  gitInvoke<void>("open_difftool", { repoId, target, terminal });
 /** Whether the user is signed in with the command line tool of a host (`az`, `gh`). */
 export interface HostStatus {
   host: string;
@@ -394,6 +412,33 @@ export const getGraphPage = (repoId: string, cursor: number, limit: number) =>
 export const getCommitDetail = (repoId: string, id: string) =>
   invoke<CommitDetail>("get_commit_detail", { repoId, id });
 
+/** What changes from commit `base` to commit `id`. */
+export const getCompareDetail = (repoId: string, base: string, id: string) =>
+  invoke<CommitDetail>("get_compare_detail", { repoId, base, id });
+
+/** Diff of a file between two commits (`base` is the old side). */
+export const getCompareFileDiff = (
+  repoId: string,
+  base: string,
+  id: string,
+  path: string,
+  oldPath: string | null,
+  force: boolean,
+) => invoke<FileDiff>("get_compare_file_diff", { repoId, base, id, path, oldPath, force });
+
+/** The files of the working tree that differ from commit `id` (untracked files aside). */
+export const getWorktreeCompareFiles = (repoId: string, id: string) =>
+  gitInvoke<FileChange[]>("get_worktree_compare_files", { repoId, id });
+
+/** Diff of a file from commit `id` to the working tree. */
+export const getWorktreeCompareDiff = (
+  repoId: string,
+  id: string,
+  path: string,
+  oldPath: string | null,
+  force: boolean,
+) => gitInvoke<FileDiff>("get_worktree_compare_diff", { repoId, id, path, oldPath, force });
+
 /** Diff of a file of a commit; files over 1 MiB are only diffed with `force`. */
 export const getFileDiff = (
   repoId: string,
@@ -417,6 +462,12 @@ export const MAX_SEARCH_RESULTS = 2000;
  * Commits whose message or author contains every word of `query` (case-insensitive), or
  * whose id starts with it. Searches the commits of the current graph.
  */
+/**
+ * Rows of the current graph whose diff adds or removes `text` (`git log -S`), or with `regex`
+ * changes a line that matches it (`git log -G`).
+ */
+export const searchContent = (repoId: string, text: string, regex: boolean, limit: number) =>
+  gitInvoke<SearchResult>("search_content", { repoId, text, regex, limit });
 export const searchCommits = (repoId: string, query: string, limit: number) =>
   invoke<SearchResult>("search_commits", { repoId, query, limit });
 
@@ -494,6 +545,7 @@ export type GitErrorKind =
   | "divergedBranches"
   | "conflict"
   | "cancelled"
+  | "rewritesPushed"
   | "other";
 
 /** A git operation that failed, with what the interface needs to react to it. */
@@ -581,6 +633,33 @@ export const getWorkingDiff = (
   force: boolean,
 ) => gitInvoke<FileDiff>("get_working_diff", { repoId, path, oldPath, area, force });
 
+/** A commit that changed a file, in the history of that file. */
+export interface FileHistoryEntry {
+  id: string;
+  summary: string;
+  author: string;
+  /** Author time, seconds since the Unix epoch. */
+  time: number;
+  /** The path of the file in that commit (it changes across renames). */
+  path: string;
+  /** The path before the commit, when the commit renamed or copied the file. */
+  oldPath: string | null;
+  status: ChangeStatus;
+}
+
+export interface FileHistory {
+  entries: FileHistoryEntry[];
+  /** More commits changed the file than are listed (500). */
+  truncated: boolean;
+}
+
+/** The commits that changed a file, newest first, following its renames. */
+export const getFileHistory = (repoId: string, path: string) =>
+  gitInvoke<FileHistory>("get_file_history", { repoId, path });
+
+/** Appends a pattern to the `.gitignore` of the root of the working tree. */
+export const addToGitignore = (repoId: string, pattern: string) =>
+  gitInvoke<WorkingStatus>("add_to_gitignore", { repoId, pattern });
 export const stagePaths = (repoId: string, paths: string[]) =>
   gitInvoke<WorkingStatus>("stage_paths", { repoId, paths });
 export const unstagePaths = (repoId: string, paths: string[]) =>
@@ -1007,6 +1086,13 @@ export const rebasePreview = (repoId: string, onto: string) =>
   gitInvoke<RebasePlan>("rebase_preview", { repoId, onto });
 
 /** With `items` the list of commits is the given one (interactive rebase). */
+/** A fixup folded into its target; `before` is the fixup commit, `original` HEAD before it. */
+export type FixupResult = RebaseResult & { original: string };
+
+/** Folds the staged changes into an older commit of the current branch (fixup + autosquash). */
+export const fixupInto = (repoId: string, target: string, allowPushed: boolean) =>
+  gitInvoke<FixupResult>("fixup_into", { repoId, target, allowPushed });
+
 export const rebaseOnto = (
   repoId: string,
   onto: string,

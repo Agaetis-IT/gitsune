@@ -50,6 +50,8 @@ const {
   setAutoFetchMinutes,
   updateCheck,
   setUpdateCheck,
+  diffInTerminal,
+  setDiffInTerminal,
 } = useGeneralSettings();
 const { checkNow: checkUpdatesNow } = useUpdates();
 /** The system refused notifications: only the badge on the tab tells about new commits. */
@@ -273,6 +275,29 @@ function onOpenChange(value: boolean) {
                 <span class="text-muted-foreground block text-xs">
                   A branch named like <code>feat/login/5310</code> fills an empty summary with
                   <code>AB#5310</code> on Azure DevOps, or <code>#5310</code> elsewhere.
+                </span>
+              </span>
+            </label>
+            <label class="mt-4 flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                class="mt-1"
+                :checked="diffInTerminal"
+                @change="setDiffInTerminal(($event.target as HTMLInputElement).checked)"
+              />
+              <span>
+                Run the external diff tool in the terminal
+                <span class="text-muted-foreground block text-xs">
+                  The <em>External tool</em> button on a diff runs <code>git difftool</code>, so it
+                  uses the tool of your git configuration (<code>diff.tool</code>). Tools with a
+                  window open on their own. Tools that print their result, like
+                  <a
+                    class="underline"
+                    href="https://github.com/Wilfred/difftastic"
+                    target="_blank"
+                    rel="noreferrer"
+                    >difftastic</a
+                  >, need this option; they run in the terminal chosen above.
                 </span>
               </span>
             </label>

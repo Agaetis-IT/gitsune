@@ -134,8 +134,42 @@ fn first_parent_tree<'r>(
     }
 }
 
+/// The tree a commit is compared with: the tree of `base` when given, else its first parent's.
+fn base_tree<'r>(
+    repo: &'r gix::Repository,
+    commit: &gix::Commit<'r>,
+    id: &str,
+    base: Option<&str>,
+) -> Result<gix::Tree<'r>, String> {
+    match base {
+        Some(base) => repo
+            .find_commit(parse_id(base)?)
+            .map_err(|e| format!("cannot read commit {base}: {e}"))?
+            .tree()
+            .map_err(|e| format!("cannot read commit {base}: {e}")),
+        None => first_parent_tree(repo, commit, id),
+    }
+}
+
 /// Reads a commit with the list of files it changes.
 pub fn commit_detail(repo: &ThreadSafeRepository, id: &str) -> Result<CommitDetail, String> {
+    detail_against(repo, id, None)
+}
+
+/// What changes from `base` to `id`: the files of `id` as compared with the tree of `base`.
+pub fn compare_detail(
+    repo: &ThreadSafeRepository,
+    base: &str,
+    id: &str,
+) -> Result<CommitDetail, String> {
+    detail_against(repo, id, Some(base))
+}
+
+fn detail_against(
+    repo: &ThreadSafeRepository,
+    id: &str,
+    base: Option<&str>,
+) -> Result<CommitDetail, String> {
     let repo = repo.to_thread_local();
     let oid = parse_id(id)?;
     let commit = repo
@@ -143,7 +177,7 @@ pub fn commit_detail(repo: &ThreadSafeRepository, id: &str) -> Result<CommitDeta
         .map_err(|e| format!("cannot read commit {id}: {e}"))?;
     let tree = commit.tree().map_err(|e| e.to_string())?;
     let parent_ids: Vec<ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
-    let parent_tree = first_parent_tree(&repo, &commit, id)?;
+    let parent_tree = base_tree(&repo, &commit, id, base)?;
 
     let changes = repo
         .diff_tree_to_tree(Some(&parent_tree), Some(&tree), None)
@@ -303,13 +337,36 @@ pub fn file_diff(
     old_path: Option<&str>,
     force: bool,
 ) -> Result<FileDiff, String> {
+    file_diff_against(repo, id, None, path, old_path, force)
+}
+
+/// Diff of one file between the tree of `base` and the commit `id`.
+pub fn compare_file_diff(
+    repo: &ThreadSafeRepository,
+    base: &str,
+    id: &str,
+    path: &str,
+    old_path: Option<&str>,
+    force: bool,
+) -> Result<FileDiff, String> {
+    file_diff_against(repo, id, Some(base), path, old_path, force)
+}
+
+fn file_diff_against(
+    repo: &ThreadSafeRepository,
+    id: &str,
+    base: Option<&str>,
+    path: &str,
+    old_path: Option<&str>,
+    force: bool,
+) -> Result<FileDiff, String> {
     let repo = repo.to_thread_local();
     let oid = parse_id(id)?;
     let commit = repo
         .find_commit(oid)
         .map_err(|e| format!("cannot read commit {id}: {e}"))?;
     let tree = commit.tree().map_err(|e| e.to_string())?;
-    let parent_tree = first_parent_tree(&repo, &commit, id)?;
+    let parent_tree = base_tree(&repo, &commit, id, base)?;
 
     let lookup = |tree: &gix::Tree<'_>, at: &str| -> Result<Option<Side>, String> {
         let entry = tree.lookup_entry_by_path(at).map_err(|e| e.to_string())?;

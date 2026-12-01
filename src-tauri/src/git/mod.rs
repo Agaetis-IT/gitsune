@@ -6,8 +6,13 @@ mod blame;
 mod branches;
 mod cli;
 mod commit_detail;
+mod compare_worktree;
+mod content_search;
+mod difftool;
+mod file_history;
 mod graph;
 mod graph_page;
+mod ignore;
 mod merge;
 mod ops;
 mod range;
@@ -36,11 +41,18 @@ pub use branches::{
     restore_tag, set_upstream,
 };
 pub use cli::{GitError, LongIo, answer_prompt, ssh_agent_socket, tool_path};
-pub use commit_detail::{CommitDetail, FileDiff, commit_detail, file_diff};
+pub use commit_detail::{
+    CommitDetail, FileChange, FileDiff, commit_detail, compare_detail, compare_file_diff, file_diff,
+};
+pub use compare_worktree::{worktree_compare_diff, worktree_compare_files};
+pub use content_search::commits_changing;
+pub use difftool::{diff_tool_configured, parent_or_empty_tree};
+pub use file_history::{FileHistory, file_history};
 pub use graph_page::{
     GraphCache, GraphMeta, GraphPage, build_graph_cache_with, graph_meta, graph_page, graph_search,
     locate_commits,
 };
+pub use ignore::add_to_gitignore;
 pub use merge::{
     ConflictFile, MergeInfo, MergeMode, MergeResult, Side, abort_operation, conflict_file,
     continue_operation, merge, merge_info, resolve_file, resolve_side, skip_operation,
@@ -51,7 +63,9 @@ pub use ops::{
     undo_commit, unstage_hunk, unstage_lines, unstage_paths, working_diff,
 };
 pub use range::{AuthorCount, RangeCommit, commits_between, list_authors};
-pub use rebase::{RebasePlan, RebaseResult, TodoItem, rebase, rebase_plan};
+pub use rebase::{
+    FixupResult, RebasePlan, RebaseResult, TodoItem, fixup_into, rebase, rebase_plan,
+};
 pub use reflog::{ReflogEntry, UndoResult, list_reflog, restore_head, undo_last};
 pub use refs::{RefInfo, list_refs};
 pub use remote::{
