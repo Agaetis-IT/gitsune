@@ -282,8 +282,6 @@ export interface BranchUpdate {
 }
 
 export interface AutoFetchResult {
-  /** Commits waiting to be pulled, over every branch that has an upstream. */
-  behindTotal: number;
   updates: BranchUpdate[];
 }
 

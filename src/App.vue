@@ -1278,7 +1278,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         </div>
       </main>
 
-      <div class="w-80 shrink-0 border-l">
+      <div class="w-80 shrink-0 overflow-hidden border-l">
         <WorkingPanel v-if="showWorking" :tab="active" />
         <CommitPanel
           v-else

@@ -194,7 +194,6 @@ export function createDemoRemote(hooks: Hooks) {
     defaultBranch: async () => "main" as string | null,
     createPullRequest: async () => 99,
     autoFetch: async () => ({
-      behindTotal: 3,
       updates: [{ branch: "main", upstream: "origin/main", newCommits: 3 }],
     }),
     authors: async () => [

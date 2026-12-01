@@ -160,7 +160,6 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
     lockWorktree: vi.fn(async () => {}),
     pruneWorktrees: vi.fn(async () => {}),
     autoFetch: vi.fn(async () => ({
-      behindTotal: 0,
       updates: [] as Array<{ branch: string; upstream: string; newCommits: number }>,
     })),
     authors: vi.fn(async () => [] as Array<{ name: string; email: string; count: number }>),
@@ -3719,7 +3718,6 @@ describe("opening things outside the application", () => {
   describe("the fetch made in the background", () => {
     it("records what is waiting, refreshes when branches moved, and returns the news", async () => {
       const autoFetch = vi.fn(async () => ({
-        behindTotal: 3,
         updates: [{ branch: "main", upstream: "origin/main", newCommits: 3 }],
       }));
       const { workspace } = setup({ autoFetch });
@@ -3727,13 +3725,12 @@ describe("opening things outside the application", () => {
       const tab = workspace.active.value!;
       const result = await workspace.autoFetch(tab);
       expect(result?.updates).toHaveLength(1);
-      expect(tab.incoming).toBe(3);
-      expect(tab.autoFetchFailed).toBe(false);
+      expect(tab.autoFetchError).toBeNull();
       expect(tab.autoFetchedAt).toBeGreaterThan(0);
       expect(tab.autoFetching).toBe(false);
     });
 
-    it("only marks the tab when it fails, without any notice", async () => {
+    it("only marks the tab with the reason when it fails, without any notice", async () => {
       const { workspace } = setup({
         autoFetch: async () => {
           throw new Error("Permission denied (publickey).");
@@ -3743,7 +3740,7 @@ describe("opening things outside the application", () => {
       const tab = workspace.active.value!;
       const before = workspace.notices.value.length;
       expect(await workspace.autoFetch(tab)).toBeNull();
-      expect(tab.autoFetchFailed).toBe(true);
+      expect(tab.autoFetchError).toBe("Permission denied (publickey).");
       expect(workspace.notices.value).toHaveLength(before);
     });
 
