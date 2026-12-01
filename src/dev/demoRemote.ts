@@ -1,6 +1,9 @@
 import {
   type AskpassEvent,
   GitCommandError,
+  type PrCheck,
+  type PrDetails,
+  type PrReviewer,
   type PullStrategy,
   type PushOptions,
   type RemoteProgressEvent,
@@ -194,7 +197,6 @@ export function createDemoRemote(hooks: Hooks) {
     defaultBranch: async () => "main" as string | null,
     createPullRequest: async () => 99,
     autoFetch: async () => ({
-      behindTotal: 3,
       updates: [{ branch: "main", upstream: "origin/main", newCommits: 3 }],
     }),
     authors: async () => [
@@ -216,6 +218,27 @@ export function createDemoRemote(hooks: Hooks) {
         { branch: "main", id: 45, title: "Release", draft: false, review: "none" as const, checks: "none" as const },
       ],
     }),
+    pullRequestDetails: async (_repo: unknown, id: number): Promise<PrDetails> => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+      const reviewers: PrReviewer[] =
+        id === 45
+          ? []
+          : [
+              { name: "Eve Example", state: id === 41 ? "approved" : id === 44 ? "waitingForAuthor" : "pending", required: true },
+              { name: "Sam Sample", state: id === 42 ? "rejected" : "approvedWithSuggestions", required: false },
+              { name: "Dan Testuser", state: "pending", required: false },
+            ];
+      if (id === 44 || id === 45) return { reviewers, checks: [] };
+      const checks: PrCheck[] = [
+        { name: "CI / build", state: "success", required: true, startedAt: minutesAgo(12), completedAt: minutesAgo(9) },
+        { name: "CI / test", state: id === 42 ? "failure" : id === 43 ? "pending" : "success", required: true, startedAt: minutesAgo(12), completedAt: id === 43 ? null : minutesAgo(4) },
+        { name: "CI / lint", state: "success", required: false, startedAt: minutesAgo(12), completedAt: minutesAgo(11) },
+        { name: "Deploy preview", state: "skipped", required: false, startedAt: null, completedAt: null },
+        { name: "ci/legacy-status", state: "success", required: false, startedAt: null, completedAt: null },
+      ];
+      return { reviewers, checks };
+    },
     fetch: (_repoId: string, opId: string) =>
       track(opId, async (op) => {
         await play(opId, op, transfer("Receiving"));

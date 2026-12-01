@@ -15,6 +15,9 @@ const GREEN = "#2f9e5b";
 const BLUE = "#3b82f6";
 const GRAY = "#8b8d98";
 
+/** The colors of the pull request states, shared with the popup of the checks. */
+export const PR_COLORS = { red: RED, amber: AMBER, green: GREEN, blue: BLUE, gray: GRAY } as const;
+
 /**
  * The badge of a pull request. A failing or running build comes first, then a review asking for
  * changes, then success or approval, then the plain state (draft or open). A `stale` badge

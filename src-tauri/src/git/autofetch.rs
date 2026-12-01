@@ -19,8 +19,6 @@ pub struct BranchUpdate {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoFetchResult {
-    /// Commits waiting to be pulled, over every branch that has an upstream.
-    pub behind_total: usize,
     /// The branches that moved because of this fetch.
     pub updates: Vec<BranchUpdate>,
 }
@@ -122,10 +120,7 @@ pub fn auto_fetch(ctx: &OpCtx) -> Result<AutoFetchResult, GitError> {
             })
         })
         .collect();
-    Ok(AutoFetchResult {
-        behind_total: after.iter().map(|(_, _, n)| n).sum(),
-        updates,
-    })
+    Ok(AutoFetchResult { updates })
 }
 
 #[cfg(test)]

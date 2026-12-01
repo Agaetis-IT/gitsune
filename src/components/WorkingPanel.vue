@@ -130,6 +130,14 @@ const canCommit = computed(
     summary.value.trim().length > 0 &&
     (stagedCount.value > 0 || props.tab.draft.amend),
 );
+const commitLabel = computed(() => {
+  if (props.tab.draft.amend) return "Amend commit";
+  const files = stagedCount.value
+    ? ` ${stagedCount.value} file${stagedCount.value === 1 ? "" : "s"}`
+    : "";
+  const branch = props.tab.status?.branch ? ` to ${props.tab.status.branch}` : "";
+  return `Commit${files}${branch}`;
+});
 const commitHint = computed(() => {
   if (props.tab.readOnly) return "Read-only mode is on.";
   if (summary.value.trim() === "") return "Write a summary to commit.";
@@ -373,12 +381,13 @@ function onMessageKeydown(event: KeyboardEvent) {
           >{{ tab.writeError.message }}</pre>
       </div>
 
-      <Button type="submit" class="w-full" :disabled="!canCommit" :title="commitHint">
-        {{
-          tab.draft.amend
-            ? "Amend commit"
-            : `Commit${stagedCount ? ` ${stagedCount} file${stagedCount === 1 ? "" : "s"}` : ""}${tab.status?.branch ? ` to ${tab.status.branch}` : ""}`
-        }}
+      <Button
+        type="submit"
+        class="w-full"
+        :disabled="!canCommit"
+        :title="commitHint || commitLabel"
+      >
+        <span class="min-w-0 truncate">{{ commitLabel }}</span>
       </Button>
       <p v-if="commitHint" class="text-muted-foreground text-center text-xs">{{ commitHint }}</p>
     </form>

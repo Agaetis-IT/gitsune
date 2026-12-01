@@ -4,6 +4,7 @@ import {
   type AuthorCount,
   type AutoFetchResult,
   type BranchPr,
+  type PrDetails,
   type Area,
   type CheckoutTarget,
   type CommitDetail,
@@ -158,6 +159,14 @@ export type BranchDialog =
       reason: string | null;
       /** The remote has commits we do not: pulling first, or forcing with a lease, are options. */
       canForce: boolean;
+      /** What git said when it refused the last push (`! [rejected] …`). */
+      rejection: string | null;
+      /**
+       * A force push was refused because the remote moved since the last fetch: the remote was
+       * fetched again and these are its commits a new force push would drop. The dialog only
+       * asks to force push or to abort.
+       */
+      overwritten: RangeCommit[] | null;
     }
   /** The branches diverged and git was not told how to reconcile them. */
   | { type: "pullStrategy"; message: string }
@@ -311,10 +320,8 @@ export interface RepoTab {
   /** When the last automatic fetch ended (milliseconds since the Unix epoch, 0: never). */
   autoFetchedAt: number;
   autoFetching: boolean;
-  /** The last automatic fetch failed (it never asks questions: fetch by hand to see why). */
-  autoFetchFailed: boolean;
-  /** Commits waiting to be pulled over the branches that have an upstream, as of the last fetch. */
-  incoming: number;
+  /** Why the last automatic fetch failed (it never asks questions), `null` when it worked. */
+  autoFetchError: string | null;
   /** The author the graph is focused on (`personKey` of the name), `null` for everyone. */
   focusAuthor: string | null;
   /** When the pull requests were last asked for (milliseconds since the Unix epoch). */
@@ -1090,6 +1097,18 @@ export function createWorkspace(
 
   /** The same git message, whatever the phrase, tells a push that needs a pull first. */
   const BEHIND = /non-fast-forward|fetch first|stale info|behind/i;
+  /** A `--force-with-lease` refused because the remote-tracking branch is out of date. */
+  const STALE = /stale info/i;
+
+  /** The lines of a refused push that say why (`! [rejected] main -> main (stale info)`). */
+  function rejectionOf(message: string): string {
+    const lines = message
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const refused = lines.filter((line) => line.startsWith("!"));
+    return (refused.length ? refused : lines.slice(0, 1)).join("\n");
+  }
 
   /**
    * Runs a fetch, pull or push: one at a time per repository, with progress and a cancel
@@ -1197,15 +1216,11 @@ export function createWorkspace(
     reason: string | null,
     canForce: boolean,
     remote: string | null = null,
+    refused: { rejection?: string; overwritten?: RangeCommit[] } = {},
   ): Promise<void> {
     const remotes = await backend.remotes(tab.id).catch(() => [] as string[]);
     const name = branch ?? tab.headBranch ?? "";
-    const own = tab.refs.find((ref) => ref.kind === "remote" && ref.name.endsWith(`/${name}`));
-    const chosen =
-      remote ??
-      (own ? own.name.slice(0, own.name.length - name.length - 1) : null) ??
-      remotes[0] ??
-      "";
+    const chosen = remote ?? remoteOf(tab, name) ?? remotes[0] ?? "";
     tab.writeError = null;
     tab.dialog = {
       type: "push",
@@ -1215,7 +1230,43 @@ export function createWorkspace(
       setUpstream: reason !== null && !canForce,
       reason,
       canForce,
+      rejection: refused.rejection ?? null,
+      overwritten: refused.overwritten ?? null,
     };
+  }
+
+  /** The remote that has a branch of this name, as the graph knows it. */
+  function remoteOf(tab: RepoTab, branch: string): string | null {
+    const own = tab.refs.find((ref) => ref.kind === "remote" && ref.name.endsWith(`/${branch}`));
+    return own ? own.name.slice(0, own.name.length - branch.length - 1) : null;
+  }
+
+  /**
+   * A force push refused because the remote moved since the last fetch (`stale info`): fetch
+   * the remote, then show the commits a force push would drop and ask again. Without this the
+   * same refusal comes back on every try.
+   */
+  async function confirmStaleForce(tab: RepoTab, options: PushOptions, rejection: string) {
+    const branch = options.branch ?? tab.headBranch ?? "";
+    const remote = options.remote ?? remoteOf(tab, branch) ?? "origin";
+    const fetched = await runRemote(tab, "fetch", `Fetching ${remote}…`, (opId) =>
+      backend.fetch(tab.id, opId, remote, false),
+    );
+    if (!fetched) {
+      notify("error", `Could not fetch ${remote}: ${tab.writeError?.message ?? "unknown error"}`);
+      return;
+    }
+    const overwritten = await backend
+      .commitsBetween(tab.id, branch, `${remote}/${branch}`)
+      .catch(() => [] as RangeCommit[]);
+    await openPushDialog(
+      tab,
+      branch,
+      `${remote}/${branch} changed since your last fetch. Gitsune fetched it again: a force push now replaces it with your branch.`,
+      true,
+      remote,
+      { rejection, overwritten },
+    );
   }
 
   /** Asks where to push the branch (the "Push…" menu entry). */
@@ -1251,13 +1302,17 @@ export function createWorkspace(
         full.remote,
       );
     } else if (failure?.kind === "pushRejected") {
-      if (BEHIND.test(failure.message)) {
+      const rejection = rejectionOf(failure.message);
+      if (full.forceWithLease && STALE.test(failure.message)) {
+        await confirmStaleForce(tab, full, rejection);
+      } else if (BEHIND.test(failure.message)) {
         await openPushDialog(
           tab,
           full.branch,
           "The remote has commits you do not have. Pull them first, or force push only if nobody else pushed since your last fetch.",
           true,
           full.remote,
+          { rejection },
         );
       } else {
         notify("error", failure.message);
@@ -2012,8 +2067,7 @@ export function createWorkspace(
         worktrees: [],
         autoFetchedAt: 0,
         autoFetching: false,
-        autoFetchFailed: false,
-        incoming: 0,
+        autoFetchError: null,
         focusAuthor: null,
         prLoadedAt: 0,
         activity: [],
@@ -2204,12 +2258,11 @@ export function createWorkspace(
     tab.autoFetching = true;
     try {
       const result = await backend.autoFetch(tab.id);
-      tab.incoming = result.behindTotal;
-      tab.autoFetchFailed = false;
+      tab.autoFetchError = null;
       if (result.updates.length > 0) void refreshGraph(tab);
       return result;
-    } catch {
-      tab.autoFetchFailed = true;
+    } catch (error) {
+      tab.autoFetchError = message(error);
       return null;
     } finally {
       tab.autoFetching = false;
@@ -2883,6 +2936,16 @@ export function createWorkspace(
     }
   }
 
+  /**
+   * The reviewers and checks of one pull request, read when the user opens them (GitHub and
+   * Azure DevOps).
+   */
+  async function pullRequestDetails(tab: RepoTab, id: number): Promise<PrDetails> {
+    if (!tab.hosted) await loadHosted(tab);
+    if (!tab.hosted) throw new Error("This repository is not on a known host.");
+    return backend.pullRequestDetails(tab.hosted, id);
+  }
+
   /** Opens a pull request, from its number, in the browser. */
   async function openPullRequestPage(tab: RepoTab, id: number): Promise<void> {
     if (!tab.hosted) return;
@@ -3069,6 +3132,7 @@ export function createWorkspace(
     createPullRequest,
     describePullRequest,
     openPullRequestPage,
+    pullRequestDetails,
     openTicket,
     prefillTicket,
     ticketPrefill,

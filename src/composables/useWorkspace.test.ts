@@ -5,6 +5,7 @@ import type {
   FileDiff,
   GraphMeta,
   GraphRow,
+  PrDetails,
   RefInfo,
   RepoInfo,
   SearchResult,
@@ -152,6 +153,7 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
     openDifftool: vi.fn(async () => {}),
     findPullRequest: vi.fn(async () => ({ state: "signedOut" as const })),
     listPullRequests: vi.fn(async () => ({ state: "signedOut" as const })),
+    pullRequestDetails: vi.fn(async () => ({ reviewers: [], checks: [] }) as PrDetails),
     defaultBranch: vi.fn(async () => "main" as string | null),
     createPullRequest: vi.fn(async () => 99),
     worktrees: vi.fn(async () => [] as Worktree[]),
@@ -160,7 +162,6 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
     lockWorktree: vi.fn(async () => {}),
     pruneWorktrees: vi.fn(async () => {}),
     autoFetch: vi.fn(async () => ({
-      behindTotal: 0,
       updates: [] as Array<{ branch: string; upstream: string; newCommits: number }>,
     })),
     authors: vi.fn(async () => [] as Array<{ name: string; email: string; count: number }>),
@@ -2501,7 +2502,44 @@ describe("fetch, pull and push", () => {
       },
     });
     await workspace.push(tab, { remote: "origin" });
-    expect(tab.dialog).toMatchObject({ type: "push", canForce: true, setUpstream: false });
+    expect(tab.dialog).toMatchObject({
+      type: "push",
+      canForce: true,
+      setUpstream: false,
+      rejection: "! [rejected] main -> main (non-fast-forward)",
+      overwritten: null,
+    });
+  });
+
+  it("a force push refused for a stale lease fetches, then shows what it would drop", async () => {
+    const fetch = vi.fn(async () => result());
+    const commitsBetween = vi.fn(async () => [{ id: "c".repeat(40), summary: "Bob's fix" }]);
+    const push = vi.fn(async (_id: string, _op: string, options: { forceWithLease: boolean }) => {
+      if (options.forceWithLease && fetch.mock.calls.length === 0) {
+        throw new GitCommandError(
+          "pushRejected",
+          "To example.invalid:demo/repo.git\n ! [rejected]        main -> main (stale info)\nerror: failed to push some refs",
+        );
+      }
+      return result();
+    });
+    const { workspace, tab } = await openWorktree(cleanStatus(), { push, fetch, commitsBetween });
+    await workspace.push(tab, { remote: "origin", branch: "main", forceWithLease: true });
+
+    expect(fetch).toHaveBeenCalledWith("/fake/a", expect.any(String), "origin", false);
+    expect(commitsBetween).toHaveBeenCalledWith("/fake/a", "main", "origin/main");
+    expect(tab.dialog).toMatchObject({
+      type: "push",
+      remote: "origin",
+      branch: "main",
+      rejection: "! [rejected]        main -> main (stale info)",
+      overwritten: [{ summary: "Bob's fix" }],
+    });
+
+    // The lease is up to date now: the second force push goes through.
+    await workspace.push(tab, { remote: "origin", branch: "main", forceWithLease: true });
+    expect(tab.dialog).toBeNull();
+    expect(lastOf(workspace.notices.value)?.text).toBe("Pushed main.");
   });
 
   it("a push refused for another reason is only reported", async () => {
@@ -3719,7 +3757,6 @@ describe("opening things outside the application", () => {
   describe("the fetch made in the background", () => {
     it("records what is waiting, refreshes when branches moved, and returns the news", async () => {
       const autoFetch = vi.fn(async () => ({
-        behindTotal: 3,
         updates: [{ branch: "main", upstream: "origin/main", newCommits: 3 }],
       }));
       const { workspace } = setup({ autoFetch });
@@ -3727,13 +3764,12 @@ describe("opening things outside the application", () => {
       const tab = workspace.active.value!;
       const result = await workspace.autoFetch(tab);
       expect(result?.updates).toHaveLength(1);
-      expect(tab.incoming).toBe(3);
-      expect(tab.autoFetchFailed).toBe(false);
+      expect(tab.autoFetchError).toBeNull();
       expect(tab.autoFetchedAt).toBeGreaterThan(0);
       expect(tab.autoFetching).toBe(false);
     });
 
-    it("only marks the tab when it fails, without any notice", async () => {
+    it("only marks the tab with the reason when it fails, without any notice", async () => {
       const { workspace } = setup({
         autoFetch: async () => {
           throw new Error("Permission denied (publickey).");
@@ -3743,7 +3779,7 @@ describe("opening things outside the application", () => {
       const tab = workspace.active.value!;
       const before = workspace.notices.value.length;
       expect(await workspace.autoFetch(tab)).toBeNull();
-      expect(tab.autoFetchFailed).toBe(true);
+      expect(tab.autoFetchError).toBe("Permission denied (publickey).");
       expect(workspace.notices.value).toHaveLength(before);
     });
 

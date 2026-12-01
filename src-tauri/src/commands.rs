@@ -1259,6 +1259,19 @@ pub async fn list_pull_requests(
         .map_err(|error| error.to_string())?
 }
 
+/// The reviewers and checks of one pull request (GitHub and Azure DevOps).
+#[tauri::command]
+pub async fn pull_request_details(
+    repo: crate::hosting::HostedRepo,
+    id: u64,
+) -> Result<crate::hosting_status::PrDetails, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::hosting_status::pull_request_details(&repo, id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// The default branch of the repository on its host (`None` when not signed in).
 #[tauri::command]
 pub async fn default_branch(repo: crate::hosting::HostedRepo) -> Result<Option<String>, String> {
