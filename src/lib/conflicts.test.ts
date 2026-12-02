@@ -5,9 +5,13 @@ import {
   resultLineOf,
   sideText,
   conflictsOf,
+  displayLines,
   hasMarkers,
+  isTrivial,
   parseConflicts,
   resolveBlock,
+  sidesOf,
+  toggleSide,
   unresolvedCount,
 } from "./conflicts";
 
@@ -139,5 +143,48 @@ describe("a whole side of the file", () => {
     const segments = parseConflicts(TWO_SIDES);
     expect(sideText(segments, "ours")).toBe("top\nmain line\nbottom\n");
     expect(sideText(segments, "theirs")).toBe("top\nside line\nbottom\n");
+  });
+});
+
+describe("ticking the sides of a block", () => {
+  it("reads a choice as two ticks", () => {
+    expect(sidesOf(null)).toEqual({ ours: false, theirs: false });
+    expect(sidesOf("ours")).toEqual({ ours: true, theirs: false });
+    expect(sidesOf("bothReversed")).toEqual({ ours: true, theirs: true });
+  });
+
+  it("turns ticks back into a choice", () => {
+    expect(toggleSide(null, "ours", true)).toBe("ours");
+    expect(toggleSide("ours", "theirs", true)).toBe("both");
+    expect(toggleSide("both", "ours", false)).toBe("theirs");
+    expect(toggleSide("theirs", "theirs", false)).toBeNull();
+    expect(toggleSide("bothReversed", "ours", false)).toBe("theirs");
+    expect(toggleSide("bothReversed", "theirs", true)).toBe("bothReversed");
+  });
+});
+
+describe("a trivial conflict", () => {
+  const block = (ours: string, theirs: string) =>
+    conflictsOf(parseConflicts(`<<<<<<< HEAD\n${ours}\n=======\n${theirs}\n>>>>>>> side\n`))[0];
+
+  it("differs only by white space", () => {
+    expect(isTrivial(block("  run();", "run();  "))).toBe(true);
+    expect(isTrivial(block("a  b", "a b"))).toBe(true);
+  });
+
+  it("is not trivial when the words differ", () => {
+    expect(isTrivial(block("a", "b"))).toBe(false);
+  });
+});
+
+describe("lines to display", () => {
+  it("drops the last line ending and any carriage return", () => {
+    expect(displayLines("a\nb\n")).toEqual(["a", "b"]);
+    expect(displayLines("a\r\nb")).toEqual(["a", "b"]);
+    expect(displayLines("\n")).toEqual([""]);
+  });
+
+  it("has no line for an empty text", () => {
+    expect(displayLines("")).toEqual([]);
   });
 });

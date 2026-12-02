@@ -1,9 +1,10 @@
 import { ref } from "vue";
 import { defaultRemoteIcon, type IconName, isIconName } from "@/lib/metro/icons";
-import type { Density } from "@/lib/metro/metrics";
+import { clampZoom, type Density, ZOOM } from "@/lib/metro/metrics";
 
 const INITIALS_KEY = "gitsune:graph-initials";
 const DENSITY_KEY = "gitsune:graph-density";
+const ZOOM_KEY = "gitsune:graph-zoom";
 const COLUMNS_KEY = "gitsune:graph-columns";
 const REFS_WIDTH_KEY = "gitsune:graph-refs-width";
 const GRAPH_WIDTH_KEY = "gitsune:graph-width";
@@ -42,6 +43,11 @@ function write(key: string, value: string | null): void {
 
 function readDensity(): Density {
   return read(DENSITY_KEY) === "detailed" ? "detailed" : "compact";
+}
+
+function readZoom(): number {
+  const value = Number(read(ZOOM_KEY));
+  return read(ZOOM_KEY) !== null && Number.isFinite(value) ? clampZoom(value) : ZOOM.initial;
 }
 
 function readColumns(): GraphColumns {
@@ -86,6 +92,9 @@ function readRemoteIcons(): Record<string, IconName> {
 /** How tall the rows of the graph are: compact, or detailed (author and date under each line). */
 const density = ref<Density>(readDensity());
 
+/** Zoom of the graph, on top of the density (1 is the size of the density). */
+const zoom = ref(readZoom());
+
 /** Show the initials of the author in the stations of the graph (on unless switched off). */
 const showInitials = ref(read(INITIALS_KEY) !== "off");
 
@@ -104,6 +113,10 @@ export function useGraphSettings() {
   function setDensity(value: Density) {
     density.value = value;
     write(DENSITY_KEY, value);
+  }
+  function setZoom(value: number) {
+    zoom.value = clampZoom(value);
+    write(ZOOM_KEY, zoom.value === ZOOM.initial ? null : String(zoom.value));
   }
   function setShowInitials(value: boolean) {
     showInitials.value = value;
@@ -137,6 +150,8 @@ export function useGraphSettings() {
     setShowInitials,
     density,
     setDensity,
+    zoom,
+    setZoom,
     columns,
     setColumn,
     refsWidth,

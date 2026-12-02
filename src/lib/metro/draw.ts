@@ -2,7 +2,7 @@ import type { GraphMeta, GraphRow, RefInfo } from "@/lib/api";
 import { connectorPath, laneVerticalRange, visibleRows } from "./geometry";
 import type { PrBadge } from "../prStatus";
 import { drawIcon, type IconName } from "./icons";
-import { colX, type Density, type Metrics, rowCenterY, rowTop } from "./metrics";
+import { colX, type Density, type Metrics, rowCenterY, rowTop, unscaleMetrics } from "./metrics";
 import { contrastText, laneColor, type Palette } from "./palette";
 import { initialsOf, isDarkBackground, personColor, personKey } from "./people";
 import { groupRefs, type RefGroup } from "./refGroups";
@@ -27,6 +27,8 @@ export interface DrawInput {
   /** Left edge of the lane area: the column of branch labels is to its left. */
   graphX: number;
   textX: number;
+  /** Zoom of the whole picture; every size above is in screen pixels, already zoomed. */
+  zoom?: number;
   meta: GraphMeta;
   metrics: Metrics;
   density: Density;
@@ -115,9 +117,37 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
 });
 
 /** Draws the visible part of the graph: lanes, connectors, stations, and the commit text. */
-export function draw(input: DrawInput): void {
+export function draw(screen: DrawInput): void {
+  const zoom = screen.zoom ?? 1;
+  // With a zoom the picture is drawn at the size of the density on a scaled canvas, so lines,
+  // stations and text all grow together.
+  const input: DrawInput =
+    zoom === 1
+      ? screen
+      : {
+          ...screen,
+          width: screen.width / zoom,
+          height: screen.height / zoom,
+          scrollTop: screen.scrollTop / zoom,
+          graphScrollX: screen.graphScrollX / zoom,
+          graphViewportW: screen.graphViewportW / zoom,
+          graphX: screen.graphX / zoom,
+          textX: screen.textX / zoom,
+          topInset: screen.topInset / zoom,
+          metrics: unscaleMetrics(screen.metrics, zoom),
+          pills: screen.pills ? [] : undefined,
+        };
+  paint(input, zoom);
+  if (zoom !== 1 && screen.pills && input.pills) {
+    for (const p of input.pills) {
+      screen.pills.push({ ...p, x: p.x * zoom, y: p.y * zoom, w: p.w * zoom, h: p.h * zoom });
+    }
+  }
+}
+
+function paint(input: DrawInput, zoom: number): void {
   const { ctx, width, height, dpr, theme } = input;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = theme.background;
   ctx.fillRect(0, 0, width, height);

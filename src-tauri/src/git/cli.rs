@@ -53,6 +53,8 @@ pub enum ErrorKind {
     PushRejected,
     /// The branch has no upstream to push to or pull from.
     NoUpstream,
+    /// The upstream of the branch has another name, so a bare `git push` is refused.
+    UpstreamMismatch,
     /// The branches diverged and git was not told how to reconcile them.
     DivergedBranches,
     /// A merge or a rebase stopped on conflicts.
@@ -755,6 +757,9 @@ pub fn classify(stdout: &str, stderr: &str) -> Option<ErrorKind> {
         || mentions("no such remote")
     {
         return Some(ErrorKind::Unreachable);
+    }
+    if mentions("upstream branch of your current branch does not match") {
+        return Some(ErrorKind::UpstreamMismatch);
     }
     if mentions("has no upstream branch")
         || mentions("no tracking information for the current branch")

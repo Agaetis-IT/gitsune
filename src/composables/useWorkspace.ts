@@ -693,6 +693,7 @@ export function createWorkspace(
     "notFullyMerged",
     // The remote flows explain these themselves, with a dialog or a notice of their own.
     "noUpstream",
+    "upstreamMismatch",
     "divergedBranches",
     "pushRejected",
     "conflict",
@@ -1300,6 +1301,18 @@ export function createWorkspace(
         "This branch has no upstream yet: choose the remote to push it to.",
         false,
         full.remote,
+      );
+    } else if (failure?.kind === "upstreamMismatch") {
+      // The branch tracks a branch of another name (a branch made from `origin/develop`, say).
+      const upstream = tab.status?.upstream ?? null;
+      const name = full.branch ?? tab.headBranch ?? "";
+      const remote = full.remote ?? upstream?.split("/")[0] ?? null;
+      await openPushDialog(
+        tab,
+        full.branch,
+        `Its upstream${upstream ? ` (${upstream})` : ""} is a branch of another name, so git does not know where to push. Push it as ${remote ?? "the remote"}/${name} and track that branch from now on.`,
+        false,
+        remote,
       );
     } else if (failure?.kind === "pushRejected") {
       const rejection = rejectionOf(failure.message);

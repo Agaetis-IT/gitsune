@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RefInfo } from "@/lib/api";
-import { buildRows, folderPaths } from "./refTree";
+import { buildRows, filterRefs, folderPaths, splitMatch } from "./refTree";
 
 const ref = (name: string, isHead = false, kind: RefInfo["kind"] = "local"): RefInfo => ({
   name,
@@ -108,5 +108,28 @@ describe("the branch list in folders", () => {
       "feature/auth-18",
       "feature/auth-6",
     ]);
+  });
+});
+
+describe("filtering the refs", () => {
+  const list = [ref("main"), ref("feature/Auth-18"), ref("feature/docs-1")];
+
+  it("keeps the names that hold the text, ignoring case", () => {
+    expect(filterRefs(list, "auth").map((r) => r.name)).toEqual(["feature/Auth-18"]);
+    expect(filterRefs(list, "FEATURE").map((r) => r.name)).toEqual([
+      "feature/Auth-18",
+      "feature/docs-1",
+    ]);
+  });
+
+  it("keeps everything for an empty text and nothing when nothing matches", () => {
+    expect(filterRefs(list, "  ")).toHaveLength(3);
+    expect(filterRefs(list, "zzz")).toEqual([]);
+  });
+
+  it("cuts a label around the match", () => {
+    expect(splitMatch("Auth-18", "auth")).toEqual({ before: "", match: "Auth", after: "-18" });
+    expect(splitMatch("docs-1", "auth")).toBeNull();
+    expect(splitMatch("docs-1", "")).toBeNull();
   });
 });
