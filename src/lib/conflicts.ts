@@ -155,3 +155,33 @@ export function resultLineOf(
 export function sideText(segments: Segment[], side: "ours" | "theirs"): string {
   return segments.map((s) => (s.type === "text" ? s.text : s[side])).join("");
 }
+
+/** The two ticks a choice stands for: `both` is yours then theirs, `bothReversed` the other way. */
+export function sidesOf(choice: Choice): { ours: boolean; theirs: boolean } {
+  return {
+    ours: choice === "ours" || choice === "both" || choice === "bothReversed",
+    theirs: choice === "theirs" || choice === "both" || choice === "bothReversed",
+  };
+}
+
+/** The choice after a side is ticked or unticked. Keeping both puts ours first. */
+export function toggleSide(choice: Choice, side: "ours" | "theirs", keep: boolean): Choice {
+  const now = sidesOf(choice);
+  const ours = side === "ours" ? keep : now.ours;
+  const theirs = side === "theirs" ? keep : now.theirs;
+  if (ours && theirs) return choice === "bothReversed" ? "bothReversed" : "both";
+  if (ours) return "ours";
+  if (theirs) return "theirs";
+  return null;
+}
+
+/** Whether the two sides of a block differ only by white space, so either one will do. */
+export function isTrivial(block: Extract<Segment, { type: "conflict" }>): boolean {
+  const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+  return squash(block.ours) === squash(block.theirs);
+}
+
+/** The lines of a piece of text without their line endings (`""` has none). */
+export function displayLines(text: string): string[] {
+  return text === "" ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/);
+}
