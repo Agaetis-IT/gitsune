@@ -580,6 +580,7 @@ export type GitErrorKind =
   | "unreachable"
   | "pushRejected"
   | "noUpstream"
+  | "upstreamMismatch"
   | "divergedBranches"
   | "conflict"
   | "cancelled"

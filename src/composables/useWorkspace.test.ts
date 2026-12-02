@@ -2495,6 +2495,41 @@ describe("fetch, pull and push", () => {
     expect(lastOf(workspace.notices.value)?.text).toBe("Pushed main.");
   });
 
+  it("a push refused because the upstream has another name offers to push under its own name", async () => {
+    const push = vi.fn(async (_id: string, _op: string, options: { remote: string | null }) => {
+      if (!options.remote) {
+        throw new GitCommandError(
+          "upstreamMismatch",
+          "The upstream branch of your current branch does not match the name of your current branch.",
+        );
+      }
+      return result();
+    });
+    const { workspace, tab } = await openWorktree(
+      { ...cleanStatus(), upstream: "origin/develop" },
+      { push },
+    );
+    await workspace.push(tab);
+    expect(tab.dialog).toMatchObject({
+      type: "push",
+      remote: "origin",
+      branch: "main",
+      setUpstream: true,
+      canForce: false,
+    });
+    expect(tab.dialog?.type === "push" && tab.dialog.reason).toContain("origin/develop");
+    expect(tab.dialog?.type === "push" && tab.dialog.reason).toContain("origin/main");
+
+    await workspace.push(tab, { remote: "origin", branch: "main", setUpstream: true });
+    expect(push).toHaveBeenLastCalledWith("/fake/a", expect.any(String), {
+      remote: "origin",
+      branch: "main",
+      setUpstream: true,
+      forceWithLease: false,
+    });
+    expect(tab.dialog).toBeNull();
+  });
+
   it("a push refused because the remote is ahead offers to pull or to force with a lease", async () => {
     const { workspace, tab } = await openWorktree(cleanStatus(), {
       push: async () => {
