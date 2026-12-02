@@ -5,14 +5,19 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { type RepoTab, useWorkspace } from "@/composables/useWorkspace";
 import type { ConflictFile } from "@/lib/api";
+import { blockHighlighterFor } from "@/lib/highlight";
 import {
   type Choice,
   compose,
   conflictsOf,
+  displayLines,
   hasMarkers,
+  isTrivial,
   parseConflicts,
   resultLineOf,
+  sidesOf,
   type Segment,
+  toggleSide,
   unresolvedCount,
 } from "@/lib/conflicts";
 
@@ -41,6 +46,13 @@ const choices = ref<Record<number, Choice>>({});
 const manual = ref<string | null>(null);
 
 const blocks = computed(() => conflictsOf(segments.value));
+/**
+ * Highlighted HTML of the text of the file: `x<position>` for plain text, `o<id>` and `t<id>`
+ * for the two sides of a conflict. A key that is missing is shown as plain text.
+ */
+const html = ref<ReadonlyMap<string, string>>(new Map());
+const cellHtml = (side: "ours" | "theirs", id: number) =>
+  html.value.get(`${side === "ours" ? "o" : "t"}${id}`);
 const result = computed(() => manual.value ?? compose(segments.value, choices.value));
 const unresolved = computed(() => unresolvedCount(segments.value, choices.value));
 const stillMarked = computed(() => hasMarkers(result.value));
@@ -48,6 +60,12 @@ const sideOnly = computed(
   () => !!file.value && (file.value.chooseSideOnly || blocks.value.length === 0),
 );
 const busy = computed(() => props.tab.busy || props.tab.readOnly);
+
+/** Whether conflicts that differ only by white space are settled for the user (ours). */
+const autoResolve = ref(false);
+/** The blocks `autoResolve` settled, so turning it off takes back only those. */
+const autoIds = ref<ReadonlySet<number>>(new Set());
+const trivialIds = computed(() => blocks.value.filter(isTrivial).map((b) => b.id));
 
 /** The conflict being looked at (position among the blocks of the file). */
 const current = ref(0);
@@ -123,9 +141,23 @@ function onKeydown(event: KeyboardEvent) {
 onMounted(() => window.addEventListener("keydown", onKeydown));
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
-/** The side a block's text is taken from, for the highlight of its two cells. */
-function takes(choice: Choice | undefined, side: "ours" | "theirs"): boolean {
-  return choice === side || choice === "both" || choice === "bothReversed";
+/** Colors both sides of the file, each read as a whole so tokens spanning lines hold. */
+async function colorize(target: string, parts: Segment[], mine: number) {
+  const highlight = await blockHighlighterFor(target);
+  if (!highlight || mine !== request) return;
+  const next = new Map<string, string>();
+  for (const side of ["ours", "theirs"] as const) {
+    const pieces = parts.map((part) => displayLines(part.type === "text" ? part.text : part[side]));
+    const lines = highlight(pieces.flat());
+    let at = 0;
+    parts.forEach((part, i) => {
+      const own = lines.slice(at, at + pieces[i].length).join("\n");
+      at += pieces[i].length;
+      if (part.type === "conflict") next.set(`${side === "ours" ? "o" : "t"}${part.id}`, own);
+      else if (side === "ours") next.set(`x${i}`, own);
+    });
+  }
+  html.value = next;
 }
 
 let request = 0;
@@ -138,6 +170,8 @@ async function load(target: string) {
   manual.value = null;
   current.value = 0;
   shownBase.value = new Set();
+  autoIds.value = new Set();
+  html.value = new Map();
   if (!target) return;
   loading.value = true;
   try {
@@ -145,6 +179,8 @@ async function load(target: string) {
     if (mine !== request) return;
     file.value = loaded;
     segments.value = parseConflicts(loaded.worktree ?? "");
+    applyAuto();
+    void colorize(target, segments.value, mine);
     void reveal();
   } catch (e) {
     if (mine === request) error.value = e instanceof Error ? e.message : String(e);
@@ -171,12 +207,41 @@ watch(
 );
 
 function choose(id: number, choice: Choice) {
+  if (autoIds.value.has(id)) {
+    const rest = new Set(autoIds.value);
+    rest.delete(id);
+    autoIds.value = rest;
+  }
   choices.value = { ...choices.value, [id]: choice };
   manual.value = null;
 }
 
-function chooseAll(choice: Choice) {
-  choices.value = Object.fromEntries(blocks.value.map((b) => [b.id, choice]));
+/** Ticks or unticks one side of a block; keeping both puts ours first. */
+function tick(id: number, side: "ours" | "theirs", keep: boolean) {
+  current.value = Math.max(
+    0,
+    blocks.value.findIndex((b) => b.id === id),
+  );
+  choose(id, toggleSide(choices.value[id] ?? null, side, keep));
+}
+
+/** Settles the trivial blocks with ours while the option is on, and gives them back when off. */
+function applyAuto() {
+  const next = { ...choices.value };
+  if (autoResolve.value) {
+    const taken = new Set(autoIds.value);
+    for (const id of trivialIds.value) {
+      if ((next[id] ?? null) === null) {
+        next[id] = "ours";
+        taken.add(id);
+      }
+    }
+    autoIds.value = taken;
+  } else {
+    for (const id of autoIds.value) if (next[id] === "ours") delete next[id];
+    autoIds.value = new Set();
+  }
+  choices.value = next;
   manual.value = null;
 }
 
@@ -185,23 +250,25 @@ function markResolved() {
   void workspace.resolveFile(props.tab, file.value.path, result.value);
 }
 
-const CHOICES: Array<{ choice: Choice; label: string; key: string }> = [
-  { choice: "ours", label: "Ours", key: "1" },
-  { choice: "theirs", label: "Theirs", key: "2" },
-  { choice: "both", label: "Both", key: "3" },
-  { choice: "bothReversed", label: "Both, theirs first", key: "4" },
-];
-/** `0` takes a choice back. */
+/** Keys for the choices: 1 ours, 2 theirs, 3 both, 4 both with theirs first, 0 takes it back. */
 const KEY_CHOICES: Record<string, { choice: Choice }> = {
-  ...Object.fromEntries(CHOICES.map((option) => [option.key, { choice: option.choice }])),
+  "1": { choice: "ours" },
+  "2": { choice: "theirs" },
+  "3": { choice: "both" },
+  "4": { choice: "bothReversed" },
   "0": { choice: null },
 };
+
+/** Names the two columns: the branch a side comes from, when git wrote it. */
+const oursName = computed(() => blocks.value[0]?.oursLabel || "ours");
+const theirsName = computed(() => blocks.value[0]?.theirsLabel || "theirs");
+const decidedCount = computed(() => blocks.value.length - unresolved.value);
 </script>
 
 <template>
   <div class="bg-background flex" aria-label="Conflict resolver">
     <aside class="w-56 shrink-0 overflow-y-auto border-r text-sm">
-      <h2 class="px-3 py-2 font-medium">Conflicts ({{ files.length }})</h2>
+      <h2 class="px-3 py-2 font-medium">Conflicted files ({{ files.length }})</h2>
       <ul>
         <li v-for="entry in files" :key="entry.path">
           <button
@@ -220,8 +287,56 @@ const KEY_CHOICES: Record<string, { choice: Choice }> = {
     </aside>
 
     <section class="flex min-w-0 flex-1 flex-col">
-      <header class="flex items-center gap-2 border-b px-3 py-2 text-sm">
+      <header class="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
         <strong class="min-w-0 flex-1 truncate">{{ file?.path ?? path }}</strong>
+        <template v-if="file && !sideOnly">
+          <label
+            class="flex cursor-pointer items-center gap-1.5 text-xs"
+            :class="{ 'opacity-50': trivialIds.length === 0 }"
+            title="Settle with ours the conflicts that differ only by white space"
+          >
+            <input
+              v-model="autoResolve"
+              type="checkbox"
+              class="accent-primary size-3.5"
+              :disabled="trivialIds.length === 0"
+              @change="applyAuto"
+            />
+            Auto-resolve trivial conflicts
+          </label>
+          <span
+            class="rounded-full border px-2 py-0.5 text-xs tabular-nums"
+            :class="
+              unresolved > 0
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+            "
+          >
+            {{ unresolved > 0 ? `${unresolved} of ${blocks.length} left` : "all decided" }}
+          </span>
+          <span class="flex items-center">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              :disabled="current === 0"
+              aria-label="Previous conflict"
+              title="Previous conflict (Alt+Up)"
+              @click="goTo(current - 1)"
+            >
+              <ChevronUp class="size-4" />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              :disabled="current === blocks.length - 1 && !nextFile"
+              aria-label="Next conflict"
+              title="Next conflict (Alt+Down)"
+              @click="goTo(current + 1)"
+            >
+              <ChevronDown class="size-4" />
+            </Button>
+          </span>
+        </template>
         <Button
           size="sm"
           variant="outline"
@@ -237,6 +352,14 @@ const KEY_CHOICES: Record<string, { choice: Choice }> = {
           @click="workspace.resolveSide(tab, path, 'theirs')"
         >
           Take theirs
+        </Button>
+        <Button
+          v-if="file && !sideOnly"
+          size="sm"
+          :disabled="stillMarked || busy"
+          @click="markResolved"
+        >
+          Mark as resolved
         </Button>
         <Button
           size="icon"
@@ -276,67 +399,20 @@ const KEY_CHOICES: Record<string, { choice: Choice }> = {
         </Button>
       </div>
 
-      <!-- Blocks and result -->
+      <!-- Blocks and output -->
       <template v-else-if="file">
-        <div class="flex flex-wrap items-center gap-1.5 border-b px-3 py-1.5 text-xs">
-          <Button
-            size="sm"
-            variant="outline"
-            :disabled="current === 0"
-            title="Previous conflict (Alt+Up)"
-            @click="goTo(current - 1)"
-          >
-            <ChevronUp class="size-3.5" /> Previous
-          </Button>
-          <span class="text-muted-foreground tabular-nums">
-            {{ current + 1 }} / {{ blocks.length }}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            :disabled="current === blocks.length - 1 && !nextFile"
-            title="Next conflict (Alt+Down)"
-            @click="goTo(current + 1)"
-          >
-            <ChevronDown class="size-3.5" />
-            {{ current === blocks.length - 1 ? "Next file" : "Next" }}
-          </Button>
-          <span class="text-muted-foreground ml-2">This one:</span>
-          <Button
-            v-for="option in CHOICES"
-            :key="option.label"
-            size="sm"
-            :variant="choices[blocks[current]?.id] === option.choice ? 'default' : 'outline'"
-            :title="`Key ${option.key}`"
-            @click="choose(blocks[current].id, option.choice)"
-          >
-            {{ option.label }}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            title="Key 0"
-            :disabled="(choices[blocks[current]?.id] ?? null) === null"
-            @click="choose(blocks[current].id, null)"
-          >
-            Undo
-          </Button>
-          <span class="text-muted-foreground ml-2">All:</span>
-          <Button size="sm" variant="outline" @click="chooseAll('ours')">Ours</Button>
-          <Button size="sm" variant="outline" @click="chooseAll('theirs')">Theirs</Button>
-          <Button size="sm" variant="outline" @click="chooseAll('both')">Both</Button>
-        </div>
-
         <!-- Ours and theirs side by side: one scroll, so their blocks stay level -->
         <div class="min-h-0 flex-1 overflow-y-auto">
-          <div
-            class="bg-background text-muted-foreground sticky top-0 z-10 grid grid-cols-2 divide-x border-b text-xs"
-          >
-            <div class="px-2 py-1">
-              Ours {{ blocks[0]?.oursLabel && `(${blocks[0].oursLabel})` }}
+          <div class="bg-background sticky top-0 z-10 grid grid-cols-2 divide-x border-b text-xs">
+            <div class="flex items-center gap-2 px-3 py-1.5">
+              <span class="size-2 shrink-0 rounded-full bg-sky-500" />
+              <strong class="truncate">{{ oursName }}</strong>
+              <span class="text-muted-foreground">Ours</span>
             </div>
-            <div class="px-2 py-1">
-              Theirs {{ blocks[0]?.theirsLabel && `(${blocks[0].theirsLabel})` }}
+            <div class="flex items-center gap-2 px-3 py-1.5">
+              <span class="size-2 shrink-0 rounded-full bg-violet-500" />
+              <strong class="truncate">{{ theirsName }}</strong>
+              <span class="text-muted-foreground">Theirs</span>
             </div>
           </div>
           <div class="grid grid-cols-2 divide-x font-mono text-xs">
@@ -345,55 +421,69 @@ const KEY_CHOICES: Record<string, { choice: Choice }> = {
               :key="segment.type === 'text' ? `t${at}` : `c${segment.id}`"
             >
               <template v-if="segment.type === 'text'">
-                <pre class="overflow-x-auto px-2">{{ segment.text }}</pre>
-                <pre class="overflow-x-auto px-2">{{ segment.text }}</pre>
+                <template v-for="column in 2" :key="column">
+                  <!-- highlight.js escapes the text itself: see highlight.ts -->
+                  <!-- eslint-disable vue/no-v-html -->
+                  <pre
+                    v-if="html.has(`x${at}`)"
+                    class="text-muted-foreground overflow-x-auto px-2"
+                    v-html="html.get(`x${at}`)"
+                  />
+                  <!-- eslint-enable vue/no-v-html -->
+                  <pre v-else class="text-muted-foreground overflow-x-auto px-2">{{
+                    segment.text
+                  }}</pre>
+                </template>
               </template>
               <template v-else>
                 <div
-                  :ref="(el) => setCell(segment.id, el)"
-                  class="cursor-pointer border-y px-2 py-1"
+                  v-for="side in ['ours', 'theirs'] as const"
+                  :key="side"
+                  :ref="(el) => side === 'ours' && setCell(segment.id, el)"
+                  class="border-y px-2 py-1"
                   :class="[
-                    takes(choices[segment.id], 'ours')
-                      ? 'bg-emerald-500/15'
+                    sidesOf(choices[segment.id] ?? null)[side]
+                      ? side === 'ours'
+                        ? 'bg-sky-500/15'
+                        : 'bg-violet-500/15'
                       : (choices[segment.id] ?? null) === null
-                        ? 'bg-amber-500/15'
+                        ? 'bg-amber-500/10'
                         : 'opacity-50',
                     blocks[current]?.id === segment.id ? 'ring-primary ring-2 ring-inset' : '',
                   ]"
-                  @click="
-                    current = blocks.findIndex((b) => b.id === segment.id);
-                    choose(segment.id, 'ours');
-                  "
+                  @click="current = blocks.findIndex((b) => b.id === segment.id)"
                 >
                   <div class="text-muted-foreground flex items-center gap-2 font-sans">
-                    <span>Conflict {{ segment.id + 1 }}</span>
+                    <label class="text-foreground flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        class="accent-primary size-3.5"
+                        :checked="sidesOf(choices[segment.id] ?? null)[side]"
+                        :aria-label="`Keep ${side === 'ours' ? oursName : theirsName}, conflict ${segment.id + 1}`"
+                        @change="
+                          tick(segment.id, side, ($event.target as HTMLInputElement).checked)
+                        "
+                      />
+                      Keep {{ side }}
+                    </label>
+                    <span class="ml-auto">Conflict {{ segment.id + 1 }}</span>
+                    <span v-if="autoIds.has(segment.id)" class="italic">auto</span>
                     <button
-                      v-if="segment.base !== null"
-                      class="hover:text-foreground ml-auto underline"
+                      v-if="side === 'ours' && segment.base !== null"
+                      class="hover:text-foreground underline"
                       @click.stop="toggleBase(segment.id)"
                     >
                       {{ shownBase.has(segment.id) ? "Hide base" : "Show base" }}
                     </button>
                   </div>
-                  <pre class="overflow-x-auto">{{ segment.ours || "(nothing)" }}</pre>
-                </div>
-                <div
-                  class="cursor-pointer border-y px-2 py-1"
-                  :class="[
-                    takes(choices[segment.id], 'theirs')
-                      ? 'bg-emerald-500/15'
-                      : (choices[segment.id] ?? null) === null
-                        ? 'bg-amber-500/15'
-                        : 'opacity-50',
-                    blocks[current]?.id === segment.id ? 'ring-primary ring-2 ring-inset' : '',
-                  ]"
-                  @click="
-                    current = blocks.findIndex((b) => b.id === segment.id);
-                    choose(segment.id, 'theirs');
-                  "
-                >
-                  <div class="text-muted-foreground font-sans">&nbsp;</div>
-                  <pre class="overflow-x-auto">{{ segment.theirs || "(nothing)" }}</pre>
+                  <!-- eslint-disable vue/no-v-html -->
+                  <pre
+                    v-if="cellHtml(side, segment.id)"
+                    class="overflow-x-auto"
+                    v-html="cellHtml(side, segment.id)"
+                  />
+                  <!-- eslint-enable vue/no-v-html -->
+                  <pre v-else class="overflow-x-auto">{{ segment[side] || "(nothing)" }}</pre>
                 </div>
                 <div
                   v-if="segment.base !== null && shownBase.has(segment.id)"
@@ -407,9 +497,12 @@ const KEY_CHOICES: Record<string, { choice: Choice }> = {
           </div>
         </div>
 
-        <div class="flex h-2/5 min-h-40 flex-col border-t">
+        <div class="flex h-2/5 min-h-40 flex-col border-t-2">
           <div class="flex items-center gap-2 px-3 py-1 text-xs">
-            <strong>Result</strong>
+            <strong>Output</strong>
+            <span class="text-muted-foreground">
+              {{ decidedCount }} of {{ blocks.length }} conflicts decided
+            </span>
             <span v-if="manual !== null" class="text-muted-foreground">(edited by hand)</span>
             <span v-if="stillMarked" class="text-destructive ml-auto" role="alert">
               {{
@@ -418,21 +511,12 @@ const KEY_CHOICES: Record<string, { choice: Choice }> = {
                   : "conflict markers remain in the text"
               }}
             </span>
-            <Button
-              size="sm"
-              class="ml-auto"
-              :class="{ 'ml-2': stillMarked }"
-              :disabled="stillMarked || busy"
-              @click="markResolved"
-            >
-              Mark as resolved
-            </Button>
           </div>
           <div ref="resultBox" class="flex min-h-0 flex-1 flex-col">
             <Textarea
               :model-value="result"
               class="min-h-0 flex-1 resize-none rounded-none border-0 border-t font-mono text-xs"
-              aria-label="Result"
+              aria-label="Output"
               spellcheck="false"
               @update:model-value="(value) => (manual = String(value))"
             />

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   dropCount,
+  foldTargets,
   isUntouched,
   moveRow,
   moveRowTo,
@@ -145,5 +146,21 @@ describe("previewOf", () => {
     const list = rows();
     list[0].action = "squash";
     expect(previewOf(list).map((c) => c.title)).toEqual(["two", "three"]);
+  });
+});
+
+describe("foldTargets", () => {
+  it("points squash and fixup rows at the nearest kept commit above", () => {
+    const list = rowsOf(commits);
+    list[0].action = "pick";
+    list[1].action = "drop";
+    list[2].action = "fixup";
+    expect(foldTargets(list)).toEqual([null, null, list[0].id]);
+  });
+
+  it("has no target for a fold with nothing above it", () => {
+    const list = rowsOf(commits);
+    list[0].action = "squash";
+    expect(foldTargets(list)[0]).toBeNull();
   });
 });

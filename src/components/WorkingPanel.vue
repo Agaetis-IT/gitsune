@@ -1,6 +1,19 @@
 <script setup lang="ts">
-import { History, Minus, Plus, Trash2 } from "@lucide/vue";
-import { computed, ref } from "vue";
+import {
+  ChevronDown,
+  ChevronRight,
+  FoldVertical,
+  GripVertical,
+  History,
+  LayoutList,
+  ListTree,
+  Minus,
+  Plus,
+  Search,
+  Trash2,
+  UnfoldVertical,
+} from "@lucide/vue";
+import { computed, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,10 +24,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import StageCheck from "@/components/StageCheck.vue";
 import { useFileMenu } from "@/composables/useFileMenu";
+import { useWorkingView } from "@/composables/useWorkingView";
 import { type RepoTab, useWorkspace } from "@/composables/useWorkspace";
 import type { Area, FileState, StatusEntry } from "@/lib/api";
 import { addCoAuthor } from "@/lib/coAuthors";
+import { buildTree, type FileRow, folderPaths, mergeStatus, type TreeRow } from "@/lib/workingTree";
 
 const props = defineProps<{ tab: RepoTab }>();
 const workspace = useWorkspace();
@@ -72,6 +88,97 @@ function move(area: Area, entries: StatusEntry[]) {
   if (area === "unstaged") void workspace.stage(props.tab, paths);
   else void workspace.unstage(props.tab, paths);
 }
+
+// ---------- the two layouts ----------
+
+const { view, setView } = useWorkingView();
+
+const rows = computed(() =>
+  mergeStatus(props.tab.status?.staged ?? [], props.tab.status?.unstaged ?? []),
+);
+const stagedRows = computed(() => rows.value.filter((row) => row.stage === "staged").length);
+const partialRows = computed(() => rows.value.filter((row) => row.stage === "partial").length);
+const meter = computed(() => {
+  const total = rows.value.length || 1;
+  return { full: (stagedRows.value / total) * 100, partial: (partialRows.value / total) * 100 };
+});
+
+function stagePaths(paths: string[]) {
+  if (paths.length > 0) void workspace.stage(props.tab, paths);
+}
+function unstagePaths(paths: string[]) {
+  if (paths.length > 0) void workspace.unstage(props.tab, paths);
+}
+
+// Drag a file from one list to the other (the buttons do the same).
+const dragged = ref<{ path: string; area: Area } | null>(null);
+const overArea = ref<Area | null>(null);
+function onDragStart(entry: StatusEntry, area: Area, event: DragEvent) {
+  if (blocked.value) return event.preventDefault();
+  dragged.value = { path: entry.path, area };
+  event.dataTransfer?.setData("text/plain", entry.path);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+}
+function onDragOver(area: Area, event: DragEvent) {
+  if (!dragged.value || dragged.value.area === area) return;
+  event.preventDefault();
+  overArea.value = area;
+}
+function onDrop(area: Area, event: DragEvent) {
+  const item = dragged.value;
+  endDrag();
+  if (!item || item.area === area) return;
+  event.preventDefault();
+  move(item.area, [{ path: item.path } as StatusEntry]);
+}
+function endDrag() {
+  dragged.value = null;
+  overArea.value = null;
+}
+
+// The tree: folders can be closed, and the files filtered by name.
+const filter = ref("");
+const collapsed = ref(new Set<string>());
+watch(
+  () => props.tab.id,
+  () => {
+    filter.value = "";
+    collapsed.value = new Set();
+  },
+);
+const shownRows = computed(() => {
+  const text = filter.value.trim().toLowerCase();
+  return text ? rows.value.filter((row) => row.path.toLowerCase().includes(text)) : rows.value;
+});
+const tree = computed(() => buildTree(shownRows.value, collapsed.value));
+const allFolded = computed(() => {
+  const paths = folderPaths(shownRows.value);
+  return paths.length > 0 && paths.every((path) => collapsed.value.has(path));
+});
+function toggleFolded(path: string) {
+  const next = new Set(collapsed.value);
+  if (!next.delete(path)) next.add(path);
+  collapsed.value = next;
+}
+function toggleAllFolded() {
+  collapsed.value = allFolded.value ? new Set() : new Set(folderPaths(shownRows.value));
+}
+function toggleFile(row: FileRow) {
+  if (row.stage === "staged") unstagePaths([row.path]);
+  else stagePaths([row.path]);
+}
+function toggleFolder(folder: Extract<TreeRow, { kind: "folder" }>) {
+  if (folder.stage === "staged") unstagePaths(folder.files.map((row) => row.path));
+  else stagePaths(folder.files.filter((row) => row.stage !== "staged").map((row) => row.path));
+}
+function openRow(row: FileRow) {
+  workspace.openWorkDiff(props.tab, row.entry, row.unstaged ? "unstaged" : "staged");
+}
+const isRowOpen = (row: FileRow) => props.tab.workDiff?.entry.path === row.path;
+const folderLabel = (folder: Extract<TreeRow, { kind: "folder" }>) =>
+  folder.stage === "staged"
+    ? `Unstage everything in ${folder.path}`
+    : `Stage everything in ${folder.path}`;
 
 // ---------- discarding ----------
 
@@ -157,7 +264,30 @@ function onMessageKeydown(event: KeyboardEvent) {
   <aside class="flex h-full flex-col text-sm" aria-label="Working tree">
     <div class="min-h-0 flex-1 overflow-y-auto">
       <header class="border-b px-4 py-3">
-        <h2 class="text-base font-semibold">Working tree</h2>
+        <div class="flex items-center gap-2">
+          <h2 class="text-base font-semibold">Working tree</h2>
+          <div
+            class="ml-auto inline-flex overflow-hidden rounded-md border"
+            role="group"
+            aria-label="Layout of the changes"
+          >
+            <button
+              v-for="option in [
+                { id: 'zones', label: 'Two lists: unstaged and staged', icon: LayoutList },
+                { id: 'tree', label: 'One tree of folders', icon: ListTree },
+              ] as const"
+              :key="option.id"
+              class="hover:bg-accent p-1.5"
+              :class="view === option.id ? 'bg-accent text-foreground' : 'text-muted-foreground'"
+              :aria-pressed="view === option.id"
+              :aria-label="option.label"
+              :title="option.label"
+              @click="setView(option.id)"
+            >
+              <component :is="option.icon" class="size-3.5" />
+            </button>
+          </div>
+        </div>
         <p class="text-muted-foreground text-xs">
           <template v-if="tab.status?.branch">on {{ tab.status.branch }}</template>
           <template v-else-if="tab.status?.detached">detached HEAD</template>
@@ -189,83 +319,260 @@ function onMessageKeydown(event: KeyboardEvent) {
         </p>
       </section>
 
-      <section v-for="section in sections" :key="section.area" class="border-b px-2 py-2">
-        <div class="flex items-center gap-2 px-2 pb-1">
-          <h3 class="text-muted-foreground text-xs font-medium">
-            {{ section.title }} ({{ section.entries.length }})
-          </h3>
-          <div class="ml-auto flex gap-1">
-            <Button
-              v-if="section.area === 'unstaged' && section.entries.length"
-              size="sm"
-              variant="ghost"
-              class="h-6 px-2 text-xs"
-              :disabled="blocked"
-              @click="askDiscard(section.entries)"
+      <template v-if="view === 'zones'">
+        <section
+          v-for="section in sections"
+          :key="section.area"
+          class="mx-2.5 my-2 overflow-hidden rounded-lg border transition-shadow"
+          :class="{
+            'border-primary ring-primary/25 ring-2': overArea === section.area,
+            'bg-emerald-500/5': section.area === 'staged',
+          }"
+          :aria-label="section.title"
+          @dragover="onDragOver(section.area, $event)"
+          @dragleave="overArea === section.area && (overArea = null)"
+          @drop="onDrop(section.area, $event)"
+        >
+          <div class="flex items-center gap-2 border-b px-2.5 py-1.5">
+            <h3 class="text-xs font-semibold">{{ section.title }}</h3>
+            <span class="text-muted-foreground font-mono text-[11px]">{{
+              section.entries.length
+            }}</span>
+            <div class="ml-auto flex gap-1">
+              <Button
+                v-if="section.area === 'unstaged' && section.entries.length"
+                size="sm"
+                variant="ghost"
+                class="h-6 px-2 text-xs"
+                :disabled="blocked"
+                @click="askDiscard(section.entries)"
+              >
+                Discard all
+              </Button>
+              <Button
+                v-if="section.entries.length"
+                size="sm"
+                variant="outline"
+                class="h-6 px-2 text-xs"
+                :disabled="blocked"
+                @click="move(section.area, section.entries)"
+              >
+                {{ section.moveAllLabel }}
+              </Button>
+            </div>
+          </div>
+          <p
+            v-if="!section.entries.length"
+            class="text-muted-foreground m-2 rounded-md border border-dashed px-2 py-3 text-center text-xs"
+          >
+            {{
+              section.area === "staged"
+                ? "Nothing staged. Drag a file here or press Stage."
+                : "No unstaged changes."
+            }}
+          </p>
+          <ul>
+            <li
+              v-for="entry in section.entries"
+              :key="`${section.area}:${entry.path}`"
+              class="hover:bg-accent group flex items-center gap-1 py-0.5 pr-1.5 pl-1"
+              :class="{
+                'bg-accent': isOpen(entry, section.area),
+                'opacity-40': dragged?.path === entry.path && dragged.area === section.area,
+              }"
+              :draggable="!blocked"
+              @dragstart="onDragStart(entry, section.area, $event)"
+              @dragend="endDrag"
             >
-              Discard all
-            </Button>
-            <Button
-              v-if="section.entries.length"
-              size="sm"
-              variant="outline"
-              class="h-6 px-2 text-xs"
-              :disabled="blocked"
-              @click="move(section.area, section.entries)"
-            >
-              {{ section.moveAllLabel }}
-            </Button>
+              <GripVertical
+                class="text-muted-foreground size-3.5 shrink-0"
+                :class="blocked ? 'opacity-30' : 'cursor-grab'"
+                aria-hidden="true"
+              />
+              <button
+                class="flex min-w-0 flex-1 items-center gap-2 px-1 py-1 text-left"
+                :title="entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path"
+                @click="workspace.openWorkDiff(tab, entry, section.area)"
+                @contextmenu="openFileMenu(entry.path, $event, entry.state === 'untracked')"
+              >
+                <span
+                  class="w-4 shrink-0 text-center text-xs font-bold"
+                  :class="STATE[entry.state].classes"
+                  :title="STATE[entry.state].label"
+                >
+                  {{ STATE[entry.state].letter }}
+                </span>
+                <span class="min-w-0 flex-1 truncate text-xs">
+                  <span class="text-muted-foreground">{{ split(entry.path).dir }}</span>{{
+                    split(entry.path).name
+                  }}
+                </span>
+              </button>
+              <button
+                v-if="section.area === 'unstaged'"
+                class="text-muted-foreground hover:text-destructive rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-30"
+                :disabled="blocked"
+                :aria-label="`Discard changes to ${entry.path}`"
+                title="Discard changes"
+                @click="askDiscard([entry])"
+              >
+                <Trash2 class="size-3.5" />
+              </button>
+              <button
+                class="hover:bg-primary hover:text-primary-foreground hover:border-primary flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold disabled:opacity-30"
+                :disabled="blocked"
+                :aria-label="`${section.moveLabel} ${entry.path}`"
+                @click="move(section.area, [entry])"
+              >
+                <component :is="section.area === 'unstaged' ? Plus : Minus" class="size-3" />
+                {{ section.moveLabel }}
+              </button>
+            </li>
+          </ul>
+        </section>
+      </template>
+
+      <section v-else aria-label="Changes">
+        <div class="space-y-1.5 border-b px-4 py-2.5">
+          <div class="flex items-baseline justify-between gap-2 text-xs">
+            <span>
+              <strong class="tabular-nums">{{ stagedRows }}</strong> of {{ rows.length }} file{{
+                rows.length === 1 ? "" : "s"
+              }}
+              staged<template v-if="partialRows"> · {{ partialRows }} partial</template>
+            </span>
+          </div>
+          <div class="bg-muted flex h-1.5 overflow-hidden rounded-full" aria-hidden="true">
+            <i class="block h-full bg-emerald-500" :style="{ width: `${meter.full}%` }" />
+            <i class="block h-full bg-emerald-500/45" :style="{ width: `${meter.partial}%` }" />
           </div>
         </div>
-        <p v-if="!section.entries.length" class="text-muted-foreground px-2 py-1 text-xs">
-          {{ section.area === "staged" ? "Nothing staged." : "No unstaged changes." }}
-        </p>
-        <ul>
-          <li
-            v-for="entry in section.entries"
-            :key="`${section.area}:${entry.path}`"
-            class="hover:bg-accent group flex items-center gap-1 rounded pr-1"
-            :class="{ 'bg-accent': isOpen(entry, section.area) }"
+        <div class="flex items-center gap-1.5 border-b px-2.5 py-2">
+          <div class="relative min-w-0 flex-1">
+            <Search
+              class="text-muted-foreground pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2"
+            />
+            <input
+              v-model="filter"
+              class="border-input bg-background focus-visible:ring-ring/50 w-full rounded-md border py-1 pr-2 pl-7 text-xs outline-none focus-visible:ring-2"
+              placeholder="Filter files"
+              aria-label="Filter files"
+            />
+          </div>
+          <Button
+            size="icon"
+            variant="ghost"
+            class="size-7"
+            :disabled="folderPaths(shownRows).length === 0"
+            :aria-label="allFolded ? 'Expand all folders' : 'Collapse all folders'"
+            :title="allFolded ? 'Expand all folders' : 'Collapse all folders'"
+            @click="toggleAllFolded"
           >
-            <button
-              class="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-left"
-              :title="entry.oldPath ? `${entry.oldPath} → ${entry.path}` : entry.path"
-              @click="workspace.openWorkDiff(tab, entry, section.area)"
-              @contextmenu="openFileMenu(entry.path, $event, entry.state === 'untracked')"
+            <component :is="allFolded ? UnfoldVertical : FoldVertical" class="size-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            class="h-7 px-2 text-xs"
+            :disabled="blocked || stagedRows === rows.length"
+            @click="stagePaths(rows.filter((row) => row.stage !== 'staged').map((row) => row.path))"
+          >
+            Stage all
+          </Button>
+        </div>
+        <p v-if="!rows.length" class="text-muted-foreground px-4 py-3 text-xs">
+          No changes in the working tree.
+        </p>
+        <p v-else-if="!tree.length" class="text-muted-foreground px-4 py-3 text-xs">
+          No file matches “{{ filter }}”.
+        </p>
+        <ul class="py-1">
+          <template
+            v-for="item in tree"
+            :key="item.kind === 'folder' ? `d:${item.path}` : item.row.path"
+          >
+            <li
+              v-if="item.kind === 'folder'"
+              class="hover:bg-accent flex items-center gap-1.5 py-1 pr-3"
+              :style="{ paddingLeft: `${8 + item.depth * 14}px` }"
             >
-              <span
-                class="w-4 shrink-0 text-center text-xs font-bold"
-                :class="STATE[entry.state].classes"
-                :title="STATE[entry.state].label"
+              <button
+                class="text-muted-foreground hover:text-foreground rounded p-0.5"
+                :aria-expanded="!item.collapsed"
+                :aria-label="`${item.collapsed ? 'Expand' : 'Collapse'} ${item.path}`"
+                @click="toggleFolded(item.path)"
               >
-                {{ STATE[entry.state].letter }}
-              </span>
-              <span class="min-w-0 flex-1 truncate text-xs">
-                <span class="text-muted-foreground">{{ split(entry.path).dir }}</span>{{
-                  split(entry.path).name
-                }}
-              </span>
-            </button>
-            <button
-              v-if="section.area === 'unstaged'"
-              class="text-muted-foreground hover:text-destructive rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-30"
-              :disabled="blocked"
-              :aria-label="`Discard changes to ${entry.path}`"
-              title="Discard changes"
-              @click="askDiscard([entry])"
+                <component :is="item.collapsed ? ChevronRight : ChevronDown" class="size-3.5" />
+              </button>
+              <StageCheck
+                :state="item.stage"
+                :label="folderLabel(item)"
+                :disabled="blocked"
+                @toggle="toggleFolder(item)"
+              />
+              <button
+                class="min-w-0 flex-1 truncate text-left text-xs font-semibold"
+                :title="item.path"
+                @click="toggleFolded(item.path)"
+              >
+                {{ item.name }}/
+              </button>
+              <span class="text-muted-foreground font-mono text-[11px]">{{
+                item.files.length
+              }}</span>
+            </li>
+            <li
+              v-else
+              class="hover:bg-accent group flex items-center gap-1.5 py-1 pr-2"
+              :class="{ 'bg-accent': isRowOpen(item.row) }"
+              :style="{ paddingLeft: `${8 + item.depth * 14 + 20}px` }"
             >
-              <Trash2 class="size-3.5" />
-            </button>
-            <button
-              class="text-muted-foreground hover:text-foreground rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-30"
-              :disabled="blocked"
-              :aria-label="`${section.moveLabel} ${entry.path}`"
-              :title="section.moveLabel"
-              @click="move(section.area, [entry])"
-            >
-              <component :is="section.area === 'unstaged' ? Plus : Minus" class="size-3.5" />
-            </button>
-          </li>
+              <StageCheck
+                :state="item.row.stage"
+                :label="`${item.row.stage === 'staged' ? 'Unstage' : 'Stage'} ${item.row.path}`"
+                :disabled="blocked"
+                @toggle="toggleFile(item.row)"
+              />
+              <button
+                class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                :title="
+                  item.row.entry.oldPath
+                    ? `${item.row.entry.oldPath} → ${item.row.path}`
+                    : item.row.path
+                "
+                @click="openRow(item.row)"
+                @contextmenu="
+                  openFileMenu(item.row.path, $event, item.row.entry.state === 'untracked')
+                "
+              >
+                <span
+                  class="w-4 shrink-0 text-center text-xs font-bold"
+                  :class="STATE[item.row.entry.state].classes"
+                  :title="STATE[item.row.entry.state].label"
+                >
+                  {{ STATE[item.row.entry.state].letter }}
+                </span>
+                <span class="min-w-0 flex-1 truncate text-xs">{{ item.name }}</span>
+              </button>
+              <span
+                v-if="item.row.stage === 'partial'"
+                class="text-muted-foreground shrink-0 rounded border px-1 text-[10px]"
+                title="Some changes of this file are staged"
+              >
+                partial
+              </span>
+              <button
+                v-if="item.row.unstaged"
+                class="text-muted-foreground hover:text-destructive rounded p-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-30"
+                :disabled="blocked"
+                :aria-label="`Discard changes to ${item.row.path}`"
+                title="Discard changes"
+                @click="askDiscard([item.row.unstaged])"
+              >
+                <Trash2 class="size-3.5" />
+              </button>
+            </li>
+          </template>
         </ul>
       </section>
 
