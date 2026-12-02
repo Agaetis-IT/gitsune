@@ -1,13 +1,8 @@
 import type { MenuNode } from "@/lib/appMenu";
 
-/** The menu bar is the application's own on macOS only; elsewhere the window keeps its toolbar. */
+/** The menu bar is the application's own in the desktop application (not in a plain browser). */
 export function hasNativeMenu(): boolean {
-  return (
-    typeof navigator !== "undefined" &&
-    /Mac/i.test(navigator.userAgent) &&
-    typeof window !== "undefined" &&
-    "__TAURI_INTERNALS__" in window
-  );
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
 let building = false;
