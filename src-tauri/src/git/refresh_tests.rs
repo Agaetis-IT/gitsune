@@ -286,6 +286,31 @@ fn stashed() -> TempDir {
 }
 
 #[test]
+fn a_stash_lists_its_tracked_and_its_untracked_files() {
+    let tmp = stashed();
+    let dir = tmp.path();
+    let (repo, _) = super::open_repository(dir).unwrap();
+    let names = |detail: super::commit_detail::CommitDetail| -> Vec<String> {
+        detail.files.into_iter().map(|f| f.path).collect()
+    };
+
+    let with_new_file = rev(dir, "stash@{0}");
+    let detail = super::commit_detail::commit_detail(&repo, &with_new_file).unwrap();
+    let extra = detail.files.iter().find(|f| f.path == "extra.txt").unwrap();
+    assert_eq!(extra.status, super::commit_detail::ChangeStatus::Added);
+    assert_eq!(extra.additions, Some(1));
+    assert_eq!(names(detail), ["extra.txt", "notes.txt"]);
+    let diff =
+        super::commit_detail::file_diff(&repo, &with_new_file, "extra.txt", None, false).unwrap();
+    assert_eq!(diff.additions, 1);
+
+    // A stash without untracked files is unchanged.
+    let tracked = rev(dir, "stash@{1}");
+    let detail = super::commit_detail::commit_detail(&repo, &tracked).unwrap();
+    assert_eq!(names(detail), ["notes.txt"]);
+}
+
+#[test]
 fn stashes_are_stations_on_the_commit_they_were_made_on() {
     let tmp = stashed();
     let dir = tmp.path();
