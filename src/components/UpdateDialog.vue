@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { Loader } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,8 +12,20 @@ import {
 } from "@/components/ui/dialog";
 import { useUpdates } from "@/composables/useUpdates";
 import { openExternal } from "@/lib/api";
+import { linkTarget, renderMarkdown } from "@/lib/markdown";
 
 const { open, checking, result, error, close, checkNow } = useUpdates();
+
+const notesHtml = computed(() => renderMarkdown(result.value?.notes ?? ""));
+
+/** A link in the notes opens in the system browser; the window never navigates. */
+function onNotesClick(event: MouseEvent) {
+  const anchor = (event.target as Element | null)?.closest("a");
+  if (!anchor) return;
+  event.preventDefault();
+  const url = linkTarget(event.target);
+  if (url) void openExternal(url).catch(() => {});
+}
 
 async function download() {
   if (!result.value) return;
@@ -50,10 +63,14 @@ async function download() {
       </p>
       <template v-else-if="result">
         <h3 class="text-sm font-semibold">What is new in {{ result.latest }}</h3>
-        <pre
-          v-if="result.notes"
-          class="bg-muted max-h-64 overflow-auto rounded p-3 text-xs whitespace-pre-wrap"
-          >{{ result.notes }}</pre>
+        <!-- eslint-disable vue/no-v-html -- sanitized by renderMarkdown -->
+        <div
+          v-if="notesHtml"
+          class="release-notes bg-muted max-h-64 overflow-auto rounded p-3 text-xs"
+          @click="onNotesClick"
+          v-html="notesHtml"
+        ></div>
+        <!-- eslint-enable vue/no-v-html -->
         <p v-else class="text-muted-foreground text-sm">The release has no notes.</p>
         <p class="text-muted-foreground text-xs break-all">{{ result.url }}</p>
       </template>
@@ -70,3 +87,70 @@ async function download() {
     </DialogContent>
   </Dialog>
 </template>
+
+<style scoped>
+.release-notes :deep(h1),
+.release-notes :deep(h2),
+.release-notes :deep(h3) {
+  font-weight: 600;
+  margin: 0.75em 0 0.35em;
+}
+.release-notes :deep(h1) {
+  font-size: 1.15em;
+}
+.release-notes :deep(h2) {
+  font-size: 1.05em;
+}
+.release-notes :deep(:first-child) {
+  margin-top: 0;
+}
+.release-notes :deep(p) {
+  margin: 0.5em 0;
+}
+.release-notes :deep(ul),
+.release-notes :deep(ol) {
+  margin: 0.5em 0;
+  padding-left: 1.4em;
+}
+.release-notes :deep(ul) {
+  list-style: disc;
+}
+.release-notes :deep(ol) {
+  list-style: decimal;
+}
+.release-notes :deep(a) {
+  color: var(--primary);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.release-notes :deep(code) {
+  background: var(--background);
+  border-radius: 0.25rem;
+  padding: 0.05em 0.3em;
+  font-family: ui-monospace, monospace;
+}
+.release-notes :deep(pre) {
+  background: var(--background);
+  border-radius: 0.25rem;
+  padding: 0.5rem;
+  overflow-x: auto;
+}
+.release-notes :deep(pre code) {
+  padding: 0;
+}
+.release-notes :deep(blockquote) {
+  border-left: 3px solid var(--border);
+  padding-left: 0.75em;
+  color: var(--muted-foreground);
+}
+.release-notes :deep(table) {
+  border-collapse: collapse;
+  margin: 0.5em 0;
+}
+.release-notes :deep(th),
+.release-notes :deep(td) {
+  border: 1px solid var(--border);
+  padding: 0.2em 0.5em;
+  text-align: left;
+}
+</style>
