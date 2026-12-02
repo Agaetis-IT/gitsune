@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import DialogNotice from "@/components/DialogNotice.vue";
+import RefChip from "@/components/RefChip.vue";
+import SwitchRow from "@/components/SwitchRow.vue";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -127,23 +130,32 @@ const SELECT_CLASS =
           <DialogTitle>Create a branch</DialogTitle>
           <DialogDescription>
             From
-            <strong>{{ dialog.start?.label ?? tab.headBranch ?? "the current commit" }}</strong>.
+            <RefChip>{{ dialog.start?.label ?? tab.headBranch ?? "the current commit" }}</RefChip>.
           </DialogDescription>
         </DialogHeader>
-        <label class="block text-sm">
-          Name
-          <Input v-model="name" class="mt-1" placeholder="feature/my-change" autofocus />
-        </label>
-        <label class="flex items-center gap-2 text-sm">
-          <input v-model="switchToIt" type="checkbox" /> Switch to the new branch
-        </label>
-        <p v-if="problem" class="text-destructive text-sm" role="alert">{{ problem }}</p>
+        <div class="space-y-1.5 text-sm">
+          <label for="new-branch-name" class="font-medium">Name</label>
+          <Input
+            id="new-branch-name"
+            v-model="name"
+            placeholder="feature/my-change"
+            autocomplete="off"
+            :aria-invalid="problem !== ''"
+            autofocus
+          />
+          <p v-if="problem" class="text-destructive text-xs" role="alert">{{ problem }}</p>
+          <p v-else class="text-muted-foreground text-xs">
+            Slashes make folders in the branch list.
+          </p>
+        </div>
+        <SwitchRow v-model="switchToIt">Switch to the new branch</SwitchRow>
         <DialogFooter>
           <Button type="button" variant="outline" @click="close">Cancel</Button>
-          <Button type="submit" :disabled="!name.trim() || busy">Create</Button>
+          <Button type="submit" :disabled="!name.trim() || busy">
+            {{ switchToIt ? "Create and switch" : "Create" }}
+          </Button>
         </DialogFooter>
       </form>
-
       <!-- Rename -->
       <form v-else-if="dialog.type === 'renameBranch'" class="space-y-4" @submit.prevent="submit">
         <DialogHeader>
@@ -165,39 +177,44 @@ const SELECT_CLASS =
         <DialogHeader>
           <DialogTitle>Delete {{ dialog.name }}?</DialogTitle>
           <DialogDescription v-if="!dialog.unmerged">
-            The branch is deleted, not its commits: they stay in the history as long as another
-            branch or tag reaches them. You can undo this right after.
+            The branch is deleted, not its commits. You can undo this right after.
           </DialogDescription>
           <DialogDescription v-else>
             This branch has commits that no other branch has.
           </DialogDescription>
         </DialogHeader>
-        <label v-if="dialog.tracking" class="flex items-start gap-2 text-sm">
-          <input v-model="deleteOnRemote" type="checkbox" class="mt-1" />
-          <span>
-            Also delete <strong>{{ dialog.tracking }}</strong> on the remote. It is removed from the
-            server for everyone who uses it, and Undo cannot bring it back. Without this, the branch
-            stays on the server and comes back as <strong>{{ dialog.tracking }}</strong> at the next
-            fetch.
+        <DialogNotice v-if="dialog.unmerged" level="warn">
+          <strong>Commits no other branch has</strong>
+          <pre class="mt-1 max-h-40 overflow-auto font-mono text-xs whitespace-pre-wrap">{{
+            dialog.unmerged
+          }}</pre>
+          <span class="text-muted-foreground mt-1 block text-xs">
+            Still recoverable with Undo in the notice that follows.
           </span>
-        </label>
-        <pre
-          v-if="dialog.unmerged"
-          class="border-destructive/50 text-muted-foreground max-h-40 overflow-auto rounded border p-2 text-xs whitespace-pre-wrap"
-          role="alert"
-          >{{ dialog.unmerged }}</pre>
-        <p v-if="dialog.unmerged" class="text-sm">
-          If you delete it anyway, those commits are no longer reachable from any branch. You can
-          still bring the branch back with <em>Undo</em> in the notice that follows.
-        </p>
+        </DialogNotice>
+        <SwitchRow v-if="dialog.tracking" v-model="deleteOnRemote">
+          Also delete {{ dialog.tracking }}
+          <template #hint>
+            {{
+              deleteOnRemote
+                ? "Removed from the server for everyone. Undo cannot bring it back."
+                : "Otherwise it comes back at the next fetch."
+            }}
+          </template>
+        </SwitchRow>
         <DialogFooter>
           <Button type="button" variant="outline" @click="close">Cancel</Button>
           <Button type="submit" variant="destructive" :disabled="busy">
-            {{ dialog.unmerged ? "Delete anyway" : "Delete" }}
+            {{
+              dialog.unmerged
+                ? "Delete anyway"
+                : deleteOnRemote
+                  ? "Delete branch and remote"
+                  : "Delete"
+            }}
           </Button>
         </DialogFooter>
       </form>
-
       <!-- Create a tag -->
       <form v-else-if="dialog.type === 'createTag'" class="space-y-4" @submit.prevent="submit">
         <DialogHeader>

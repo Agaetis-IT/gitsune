@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import DialogNotice from "@/components/DialogNotice.vue";
+import RefChip from "@/components/RefChip.vue";
+import SwitchRow from "@/components/SwitchRow.vue";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,6 +30,7 @@ const setUpstream = ref(false);
 const confirmingForce = ref(false);
 
 watch(dialog, (next) => {
+  if (next?.type === "pullStrategy") strategy.value = "merge";
   if (next?.type === "pushTags") remote.value = next.remote;
   if (next?.type !== "push") return;
   remote.value = next.remote;
@@ -35,6 +39,18 @@ watch(dialog, (next) => {
 });
 
 const busy = computed(() => props.tab.busy || props.tab.remote !== null);
+
+/** How to bring in the remote commits when both sides have moved. */
+const strategy = ref<"merge" | "rebase">("merge");
+const ahead = computed(() => props.tab.status?.ahead ?? 0);
+const behind = computed(() => props.tab.status?.behind ?? 0);
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const branchName = computed(() => {
+  const d = dialog.value;
+  return (d?.type === "push" ? d.branch : "") || props.tab.headBranch || "HEAD";
+});
+const OPTION =
+  "has-[:checked]:border-foreground has-[:checked]:bg-foreground/5 flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-sm";
 
 function close() {
   workspace.closeDialog(props.tab);
@@ -73,47 +89,51 @@ const SELECT_CLASS =
       <form v-if="dialog.type === 'push'" class="space-y-4" @submit.prevent="submitPush()">
         <DialogHeader>
           <DialogTitle>Push {{ dialog.branch || "the current branch" }}</DialogTitle>
-          <DialogDescription v-if="dialog.reason">{{ dialog.reason }}</DialogDescription>
-          <DialogDescription v-else>Send the commits of this branch to a remote.</DialogDescription>
+          <DialogDescription v-if="dialog.overwritten !== null">
+            <RefChip remote>{{ dialog.remote }}/{{ dialog.branch }}</RefChip> moved since your last
+            fetch.
+          </DialogDescription>
+          <DialogDescription v-else-if="dialog.reason">{{ dialog.reason }}</DialogDescription>
+          <DialogDescription v-else>
+            <template v-if="ahead > 0 && !dialog.branch"
+              ><strong class="text-foreground">{{ plural(ahead, "commit") }}</strong> go from
+            </template>
+            <template v-else>Send the commits of </template>
+            <RefChip>{{ branchName }}</RefChip> to
+            <RefChip remote>{{ remote || "a remote" }}/{{ dialog.branch || branchName }}</RefChip
+            >.
+          </DialogDescription>
         </DialogHeader>
-        <div
-          v-if="dialog.rejection"
-          class="border-destructive/50 bg-destructive/5 rounded-md border p-2 text-sm"
-          role="alert"
-        >
-          <p class="text-destructive font-medium">The push was refused</p>
-          <pre class="text-muted-foreground mt-1 font-mono text-xs whitespace-pre-wrap">{{
-            dialog.rejection
-          }}</pre>
-        </div>
-
+        <DialogNotice v-if="dialog.rejection" level="danger">
+          <strong>The push was refused</strong>
+          <pre class="text-muted-foreground">{{ dialog.rejection }}</pre>
+        </DialogNotice>
         <!-- Force push refused because the remote moved: the remote was fetched again. -->
         <template v-if="dialog.overwritten !== null">
-          <div class="space-y-1 text-sm">
+          <DialogNotice level="warn">
             <p v-if="dialog.overwritten.length === 0">
               Your branch already has every commit of
               <strong class="break-all">{{ dialog.remote }}/{{ dialog.branch }}</strong
               >: the force push drops nothing.
             </p>
             <template v-else>
-              <p>
+              <strong>
                 A force push drops
                 {{
                   dialog.overwritten.length >= 50
                     ? "50 or more commits"
-                    : `${dialog.overwritten.length} commit${dialog.overwritten.length === 1 ? "" : "s"}`
+                    : plural(dialog.overwritten.length, "commit")
                 }}
-                that only
-                <strong class="break-all">{{ dialog.remote }}/{{ dialog.branch }}</strong> has:
-              </p>
-              <ul class="bg-muted max-h-40 overflow-auto rounded p-2 font-mono text-xs">
+              </strong>
+              that only {{ dialog.remote }}/{{ dialog.branch }} has:
+              <ul class="bg-muted mt-1.5 max-h-40 overflow-auto rounded p-2 font-mono text-xs">
                 <li v-for="commit in dialog.overwritten" :key="commit.id" class="truncate">
                   <span class="text-muted-foreground">{{ commit.id.slice(0, 7) }}</span>
                   {{ commit.summary }}
                 </li>
               </ul>
             </template>
-          </div>
+          </DialogNotice>
           <DialogFooter>
             <Button type="button" variant="outline" @click="close">Abort</Button>
             <Button
@@ -126,11 +146,14 @@ const SELECT_CLASS =
             </Button>
           </DialogFooter>
         </template>
-
         <template v-else>
-          <label class="block text-sm">
+          <label class="block text-sm font-medium">
             Remote
-            <select v-model="remote" :class="[SELECT_CLASS, 'mt-1']" aria-label="Remote">
+            <select
+              v-model="remote"
+              :class="[SELECT_CLASS, 'mt-1.5 font-normal']"
+              aria-label="Remote"
+            >
               <option v-for="name in dialog.remotes" :key="name" :value="name">{{ name }}</option>
             </select>
           </label>
@@ -138,27 +161,18 @@ const SELECT_CLASS =
             This repository has no remote. Add one in a terminal with
             <code>git remote add</code>.
           </p>
-          <label class="flex items-start gap-2 text-sm">
-            <input v-model="setUpstream" type="checkbox" class="mt-1" />
-            <span>
-              Track it: make
-              <strong class="break-all">{{ remote || "the remote" }}/{{ dialog.branch }}</strong>
-              its upstream
-            </span>
-          </label>
-          <p
-            v-if="confirmingForce"
-            class="border-destructive/50 text-destructive rounded-md border p-2 text-sm"
-            role="alert"
-          >
+          <SwitchRow v-model="setUpstream">
+            Track it
+            <template #hint>
+              Make {{ remote || "the remote" }}/{{ dialog.branch || branchName }} the upstream of
+              this branch
+            </template>
+          </SwitchRow>
+          <DialogNotice v-if="confirmingForce" level="danger">
             This replaces <strong class="break-all">{{ remote }}/{{ dialog.branch }}</strong> with
             your branch. The commits that are only on the remote are lost for everyone who relies on
             them. It is refused if someone pushed since your last fetch.
-          </p>
-          <p v-else class="text-muted-foreground text-xs">
-            A force push (<code>--force-with-lease</code>) replaces what is on the remote. It is
-            refused if someone pushed since your last fetch.
-          </p>
+          </DialogNotice>
           <DialogFooter v-if="confirmingForce">
             <Button type="button" variant="outline" @click="confirmingForce = false">Back</Button>
             <Button
@@ -167,27 +181,30 @@ const SELECT_CLASS =
               :disabled="!remote || busy"
               @click="submitPush(true)"
             >
-              Yes, force push
+              Force push
             </Button>
           </DialogFooter>
           <DialogFooter v-else>
+            <span class="flex gap-1 sm:mr-auto">
+              <Button v-if="dialog.canForce" type="button" variant="outline" @click="pullFirst">
+                Pull first
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                class="text-destructive hover:text-destructive"
+                title="Replaces what is on the remote (--force-with-lease)"
+                :disabled="!remote || busy"
+                @click="confirmingForce = true"
+              >
+                Force push…
+              </Button>
+            </span>
             <Button type="button" variant="outline" @click="close">Cancel</Button>
-            <Button v-if="dialog.canForce" type="button" variant="outline" @click="pullFirst">
-              Pull first
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              :disabled="!remote || busy"
-              @click="confirmingForce = true"
-            >
-              Force push
-            </Button>
             <Button type="submit" :disabled="!remote || busy">Push</Button>
           </DialogFooter>
         </template>
       </form>
-
       <!-- Push tags -->
       <form
         v-else-if="dialog.type === 'pushTags'"
@@ -220,33 +237,65 @@ const SELECT_CLASS =
       </form>
 
       <!-- Pull needs a strategy -->
-      <div v-else-if="dialog.type === 'pullStrategy'" class="space-y-4">
+      <form
+        v-else-if="dialog.type === 'pullStrategy'"
+        class="space-y-4"
+        @submit.prevent="!busy && workspace.pull(tab, strategy)"
+      >
         <DialogHeader>
           <DialogTitle>Your branch and the remote have both moved</DialogTitle>
           <DialogDescription>
-            Choose how to bring the remote commits in. Nothing was changed yet.
+            <template v-if="ahead > 0 || behind > 0">
+              <RefChip>{{ branchName }}</RefChip> is
+              <strong class="text-foreground">{{ ahead }} ahead</strong> and
+              <strong class="text-foreground">{{ behind }} behind</strong> its upstream.
+            </template>
+            Nothing was changed yet.
           </DialogDescription>
         </DialogHeader>
-        <ul class="space-y-2 text-sm">
-          <li><strong>Merge</strong>: keeps both histories and adds a merge commit.</li>
-          <li><strong>Rebase</strong>: replays your commits on top of the remote ones.</li>
-        </ul>
+        <fieldset class="space-y-2">
+          <legend class="sr-only">How to bring the remote commits in</legend>
+          <label :class="OPTION">
+            <input
+              v-model="strategy"
+              type="radio"
+              name="pull-strategy"
+              value="merge"
+              class="mt-1"
+            />
+            <span>
+              <strong>Merge</strong>
+              <span class="text-muted-foreground block text-xs">
+                Keep both histories and add a merge commit.
+              </span>
+            </span>
+          </label>
+          <label :class="OPTION">
+            <input
+              v-model="strategy"
+              type="radio"
+              name="pull-strategy"
+              value="rebase"
+              class="mt-1"
+            />
+            <span>
+              <strong>Rebase</strong>
+              <span class="text-muted-foreground block text-xs">
+                Replay your commits on top of the remote ones. A linear history.
+              </span>
+            </span>
+          </label>
+        </fieldset>
+        <DialogNotice v-if="strategy === 'rebase' && ahead > 0" level="info">
+          Your {{ plural(ahead, "commit") }} get new ids.
+        </DialogNotice>
         <DialogFooter>
           <Button type="button" variant="outline" @click="close">Cancel</Button>
-          <Button
-            type="button"
-            variant="outline"
-            :disabled="busy"
-            @click="workspace.pull(tab, 'rebase')"
-          >
-            Rebase
+          <Button type="submit" :disabled="busy">
+            {{ strategy === "rebase" ? "Pull with rebase" : "Pull with merge" }}
           </Button>
-          <Button type="button" :disabled="busy" @click="workspace.pull(tab, 'merge')"
-            >Merge</Button
-          >
         </DialogFooter>
-      </div>
-
+      </form>
       <!-- Delete a remote branch -->
       <form
         v-else-if="dialog.type === 'deleteRemoteBranch'"
@@ -256,10 +305,12 @@ const SELECT_CLASS =
         <DialogHeader>
           <DialogTitle>Delete {{ dialog.branch }} on {{ dialog.remote }}?</DialogTitle>
           <DialogDescription>
-            The branch is removed from the server for everyone who uses it. Your local branch, if
-            there is one, stays. This cannot be undone from here.
+            The branch is removed from the server. Your local branch, if there is one, stays.
           </DialogDescription>
         </DialogHeader>
+        <DialogNotice level="danger">
+          It disappears for everyone who uses it. This cannot be undone from here.
+        </DialogNotice>
         <DialogFooter>
           <Button type="button" variant="outline" @click="close">Cancel</Button>
           <Button type="submit" variant="destructive" :disabled="busy">Delete on the remote</Button>
