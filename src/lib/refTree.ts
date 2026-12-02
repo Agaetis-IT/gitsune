@@ -103,3 +103,24 @@ export function folderPaths(refs: readonly RefInfo[]): string[] {
   walk(buildTree(refs));
   return paths;
 }
+
+/** The refs whose name holds the text, ignoring case. An empty text keeps them all. */
+export function filterRefs(refs: readonly RefInfo[], query: string): RefInfo[] {
+  const needle = query.trim().toLowerCase();
+  return needle === "" ? [...refs] : refs.filter((ref) => ref.name.toLowerCase().includes(needle));
+}
+
+/** A label cut around the first place the text appears in it, to highlight it. */
+export function splitMatch(
+  label: string,
+  query: string,
+): { before: string; match: string; after: string } | null {
+  const needle = query.trim().toLowerCase();
+  const at = needle === "" ? -1 : label.toLowerCase().indexOf(needle);
+  if (at === -1) return null;
+  return {
+    before: label.slice(0, at),
+    match: label.slice(at, at + needle.length),
+    after: label.slice(at + needle.length),
+  };
+}
