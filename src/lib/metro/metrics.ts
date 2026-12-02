@@ -37,3 +37,37 @@ export const INITIALS_METRICS: Record<Density, Metrics> = {
 /** The sizes to use: with initials in the stations they are bigger. */
 export const metricsFor = (density: Density, initials: boolean): Metrics =>
   initials ? INITIALS_METRICS[density] : METRICS[density];
+
+/** How far the graph can be zoomed (1 is the size of the density). */
+export const ZOOM = { min: 0.5, max: 2, initial: 1 } as const;
+
+export const clampZoom = (zoom: number): number =>
+  Number.isFinite(zoom)
+    ? Math.round(Math.min(ZOOM.max, Math.max(ZOOM.min, zoom)) * 100) / 100
+    : ZOOM.initial;
+
+/** The sizes of a density at a zoom, in screen pixels. Rows keep a whole number of pixels. */
+export function scaleMetrics(m: Metrics, zoom: number): Metrics {
+  if (zoom === 1) return m;
+  return {
+    rowH: Math.max(1, Math.round(m.rowH * zoom)),
+    colW: m.colW * zoom,
+    lineW: m.lineW * zoom,
+    stationR: m.stationR * zoom,
+    cornerR: m.cornerR * zoom,
+    graphPad: m.graphPad * zoom,
+  };
+}
+
+/** The sizes to draw with once the canvas is scaled by `zoom`: the ones of the density. */
+export function unscaleMetrics(m: Metrics, zoom: number): Metrics {
+  if (zoom === 1) return m;
+  return {
+    rowH: m.rowH / zoom,
+    colW: m.colW / zoom,
+    lineW: m.lineW / zoom,
+    stationR: m.stationR / zoom,
+    cornerR: m.cornerR / zoom,
+    graphPad: m.graphPad / zoom,
+  };
+}

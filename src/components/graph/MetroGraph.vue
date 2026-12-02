@@ -1,10 +1,19 @@
 <script setup lang="ts">
+import { Minus, Plus } from "@lucide/vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { GraphMeta, GraphRow, Lane, RefInfo } from "@/lib/api";
 import type { PrBadge } from "@/lib/prStatus";
 import { draw, type PillRect, type Theme, type WipRow } from "@/lib/metro/draw";
 import { isOnStation, laneAt, rowAtY } from "@/lib/metro/geometry";
-import { type Density, graphContentWidth, metricsFor, rowTop } from "@/lib/metro/metrics";
+import {
+  clampZoom,
+  type Density,
+  graphContentWidth,
+  metricsFor,
+  rowTop,
+  scaleMetrics,
+  ZOOM,
+} from "@/lib/metro/metrics";
 import { GRAPH_WIDTH_MIN, REFS_WIDTH, useGraphSettings } from "@/composables/useGraphSettings";
 import { useTheme } from "@/composables/useTheme";
 import { type FetchPage, RowCache } from "@/lib/metro/rowCache";
@@ -20,6 +29,8 @@ const props = withDefaults(
     meta: GraphMeta;
     fetchPage: FetchPage;
     density?: Density;
+    /** Zoom on top of the density: 1 is its size. */
+    zoom?: number;
     selected?: number | null;
     /** The commit the selected one is compared with, marked in the graph. */
     compareRow?: number | null;
@@ -47,6 +58,7 @@ const props = withDefaults(
   }>(),
   {
     density: "compact",
+    zoom: 1,
     selected: null,
     compareRow: null,
     initialScrollTop: 0,
@@ -64,6 +76,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:selected": [row: number | null];
   "update:density": [density: Density];
+  "update:zoom": [zoom: number];
   "update:scrollTop": [scrollTop: number];
   /** The commit at the top of the view and how far it is scrolled (to keep the place on refresh). */
   "update:topCommit": [top: { id: string; offset: number } | null];
@@ -109,7 +122,7 @@ const HEADER_H = 24;
 /** Room kept for the commit message when a column is resized. */
 const MESSAGE_MIN_W = 200;
 
-const metrics = computed(() => metricsFor(props.density, props.initials));
+const metrics = computed(() => scaleMetrics(metricsFor(props.density, props.initials), props.zoom));
 const matchSet = computed(() => new Set(props.matches));
 /** Height taken by the pinned working tree row. */
 const inset = computed(() => (props.wip ? metrics.value.rowH : 0));
@@ -263,6 +276,7 @@ function render() {
     focusAuthor: props.focusAuthor,
     meta: props.meta,
     metrics: metrics.value,
+    zoom: props.zoom,
     density: props.density,
     theme,
     getRow: (row) => cache.getRow(row),
@@ -519,16 +533,52 @@ function onKeydown(event: KeyboardEvent) {
   scrollToRow(row);
 }
 
-let densityGestureAt = 0;
+/** The commit under the pointer when a zoom starts, kept under it while the picture grows. */
+let zoomAnchor: { row: number; y: number } | null = null;
+
 function onWheel(event: WheelEvent) {
-  // Ctrl/Cmd + wheel (or trackpad pinch) switches the row density, once per gesture.
+  // Ctrl/Cmd + wheel (or trackpad pinch) zooms the graph, around the pointer.
   if (!event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
-  const now = performance.now();
-  if (now - densityGestureAt < 350) return;
-  densityGestureAt = now;
-  const next: Density = event.deltaY < 0 ? "detailed" : "compact";
-  if (next !== props.density) emit("update:density", next);
+  // A wheel click is a big delta, a pinch a small one: both give a smooth change.
+  const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+  zoomTo(
+    props.zoom * Math.exp(-Math.max(-60, Math.min(60, delta)) * 0.01),
+    pointerPosition(event) ?? undefined,
+  );
+}
+
+/** Sets the zoom, keeping the commit at the middle of the view (or under `at`) in place. */
+function zoomTo(value: number, at?: { x: number; y: number }) {
+  const next = clampZoom(value);
+  if (next === props.zoom) return;
+  const y = at?.y ?? viewH.value / 2;
+  zoomAnchor ??= { row: (y - inset.value + scrollTop) / metrics.value.rowH, y };
+  emit("update:zoom", next);
+}
+
+const ZOOM_STEP = 0.1;
+const zoomPercent = computed(() => Math.round(props.zoom * 100));
+
+// A pinch on a trackpad reaches WebKit (macOS) as gesture events, not as a wheel with Ctrl.
+interface PinchEvent extends Event {
+  scale: number;
+  clientX: number;
+  clientY: number;
+}
+let pinchFrom = 1;
+function onPinchStart(event: Event) {
+  event.preventDefault();
+  pinchFrom = props.zoom;
+}
+function onPinchEnd(event: Event) {
+  event.preventDefault();
+}
+function onPinch(event: Event) {
+  event.preventDefault();
+  const pinch = event as PinchEvent;
+  const point = pointerPosition({ clientX: pinch.clientX, clientY: pinch.clientY } as MouseEvent);
+  zoomTo(pinchFrom * pinch.scale, point ?? undefined);
 }
 
 let resizeObserver: ResizeObserver | undefined;
@@ -545,6 +595,9 @@ onMounted(() => {
     scheduleDraw();
   });
   resizeObserver.observe(el);
+  el.addEventListener("gesturestart", onPinchStart);
+  el.addEventListener("gesturechange", onPinch);
+  el.addEventListener("gestureend", onPinchEnd);
   if (props.initialScrollTop > 0) {
     el.scrollTop = props.initialScrollTop;
     scrollTop = el.scrollTop;
@@ -560,6 +613,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  const el = scroller.value;
+  el?.removeEventListener("gesturestart", onPinchStart);
+  el?.removeEventListener("gesturechange", onPinch);
+  el?.removeEventListener("gestureend", onPinchEnd);
   resizeObserver?.disconnect();
   themeObserver?.disconnect();
   if (frame) cancelAnimationFrame(frame);
@@ -604,15 +661,29 @@ watch(
   },
 );
 
-// Density (or size of the stations) change: keep the same commit at the top of the view.
+// Density, size of the stations or zoom change: keep the same commit where it was (under the
+// pointer for a zoom, at the top of the view otherwise).
 watch(
-  () => [props.density, props.initials] as const,
-  async (_, [previousDensity, previousInitials]) => {
-    const topRow = scrollTop / metricsFor(previousDensity, previousInitials).rowH;
+  () => [props.density, props.initials, props.zoom] as const,
+  async (_, [previousDensity, previousInitials, previousZoom]) => {
+    const before = scaleMetrics(metricsFor(previousDensity, previousInitials), previousZoom);
+    const anchor = zoomAnchor;
+    zoomAnchor = null;
+    const topRow = scrollTop / before.rowH;
+    const oldWidth = graphContentWidth(props.meta.maxCols, before);
     await nextTick();
-    if (scroller.value) scroller.value.scrollTop = topRow * metrics.value.rowH;
-    scrollTop = scroller.value?.scrollTop ?? 0;
+    const el = scroller.value;
+    if (el) {
+      el.scrollTop = anchor
+        ? Math.max(0, anchor.row * metrics.value.rowH + inset.value - anchor.y)
+        : topRow * metrics.value.rowH;
+      // The lanes grew or shrank: keep the same place in them.
+      if (oldWidth > 0) el.scrollLeft = (scrollLeft / oldWidth) * graphContentW.value;
+    }
+    scrollTop = el?.scrollTop ?? 0;
+    scrollLeft = el?.scrollLeft ?? 0;
     loadVisible();
+    reportRange();
     scheduleDraw();
   },
 );
@@ -737,6 +808,57 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
     </div>
 
     <div
+      class="bg-popover/95 text-popover-foreground absolute right-3 bottom-2 z-10 flex items-center gap-0.5 rounded-full border px-1 py-0.5 text-[11px] shadow-sm backdrop-blur"
+      role="group"
+      aria-label="Zoom"
+      @pointerdown.stop
+      @click.stop
+      @dblclick.stop
+      @wheel.stop
+    >
+      <button
+        class="hover:bg-accent disabled:text-muted-foreground rounded-full p-0.5 disabled:opacity-50"
+        type="button"
+        title="Zoom out"
+        aria-label="Zoom out"
+        :disabled="zoom <= ZOOM.min"
+        @click="zoomTo(zoom - ZOOM_STEP)"
+      >
+        <Minus class="size-3" />
+      </button>
+      <input
+        type="range"
+        class="zoom-range w-20 cursor-pointer"
+        :min="ZOOM.min * 100"
+        :max="ZOOM.max * 100"
+        step="5"
+        :value="zoomPercent"
+        aria-label="Zoom level"
+        :aria-valuetext="`${zoomPercent}%`"
+        @input="zoomTo(Number(($event.target as HTMLInputElement).value) / 100)"
+      />
+      <button
+        class="hover:bg-accent rounded-full p-0.5 disabled:opacity-50"
+        type="button"
+        title="Zoom in"
+        aria-label="Zoom in"
+        :disabled="zoom >= ZOOM.max"
+        @click="zoomTo(zoom + ZOOM_STEP)"
+      >
+        <Plus class="size-3" />
+      </button>
+      <button
+        class="hover:bg-accent min-w-9 rounded-full px-1 py-px text-[11px] font-medium tabular-nums"
+        type="button"
+        :title="zoom === 1 ? 'Zoom is at 100%' : 'Reset the zoom to 100%'"
+        :aria-label="`Zoom ${zoomPercent}%, reset to 100%`"
+        @click="zoomTo(1)"
+      >
+        {{ zoomPercent }}%
+      </button>
+    </div>
+
+    <div
       v-if="tooltip"
       class="bg-popover text-popover-foreground pointer-events-none absolute z-10 w-72 rounded-md border p-2.5 text-xs shadow-md"
       :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }"
@@ -752,3 +874,44 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
     </div>
   </div>
 </template>
+
+<style scoped>
+/* The native slider is tall and its look depends on the platform: a thin track and a small thumb. */
+.zoom-range {
+  appearance: none;
+  height: 12px;
+  background: transparent;
+  margin: 0;
+}
+.zoom-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in oklab, currentColor 22%, transparent);
+}
+.zoom-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--color-foreground);
+}
+.zoom-range::-moz-range-track {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in oklab, currentColor 22%, transparent);
+}
+.zoom-range::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--color-foreground);
+}
+.zoom-range:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+</style>
