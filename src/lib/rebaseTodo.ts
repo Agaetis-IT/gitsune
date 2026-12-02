@@ -124,3 +124,17 @@ export function previewOf(rows: TodoRow[]): PreviewCommit[] {
   }
   return result;
 }
+
+/**
+ * For each row, the id of the commit it is folded into (squash and fixup go into the nearest
+ * commit above that is kept), or `null` when it is not folded or has nothing to fold into.
+ */
+export function foldTargets(rows: TodoRow[]): Array<string | null> {
+  let head: string | null = null;
+  return rows.map((row) => {
+    if (row.action === "drop") return null;
+    if (row.action === "squash" || row.action === "fixup") return head;
+    head = row.id;
+    return null;
+  });
+}
