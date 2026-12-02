@@ -122,6 +122,10 @@ fn recognises_what_git_says_about_remotes() {
             ErrorKind::NoUpstream,
         ),
         (
+            "fatal: The upstream branch of your current branch does not match\nthe name of your current branch.  To push to the upstream branch\non the remote, use\n\n    git push origin HEAD:develop",
+            ErrorKind::UpstreamMismatch,
+        ),
+        (
             "fatal: Need to specify how to reconcile divergent branches.",
             ErrorKind::DivergedBranches,
         ),
