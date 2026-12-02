@@ -3,13 +3,10 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
-  Command,
   Crosshair,
+  Ellipsis,
   Lock,
-  LockOpen,
-  History,
   RefreshCw,
-  ScrollText,
   Search,
   X,
 } from "@lucide/vue";
@@ -270,6 +267,68 @@ function onMoreSelect(id: string) {
 }
 
 watch(activeId, () => (moreMenu.value = null));
+
+// ---------- the "more" menu of the toolbar ----------
+
+const toolbarMenu = ref<{ items: MenuItem[]; x: number; y: number } | null>(null);
+watch(activeId, () => (toolbarMenu.value = null));
+
+function openToolbarMenu(event: MouseEvent) {
+  const tab = active.value;
+  if (!tab) return;
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const items: MenuItem[] = [
+    {
+      id: "history",
+      label: workspace.historyOpen.value ? "Hide the history of positions" : "History of positions",
+    },
+    {
+      id: "activity",
+      label: workspace.activityOpen.value ? "Hide the activity log" : "Activity log",
+    },
+  ];
+  if (tab.authors.length > 1) {
+    const mark = (on: boolean) => (on ? "✓ " : "\u2003 ");
+    items.push({
+      id: "author:",
+      label: `${mark(tab.focusAuthor === null)}All authors`,
+      separatorBefore: true,
+    });
+    for (const author of tab.authors.slice(0, 12)) {
+      const key = personKey(author.name);
+      items.push({
+        id: `author:${key}`,
+        label: `${mark(tab.focusAuthor === key)}${author.name} (${author.count})`,
+      });
+    }
+  }
+  items.push({
+    id: "readOnly",
+    label: tab.readOnly ? "Allow changes" : "Switch to read-only mode",
+    separatorBefore: true,
+  });
+  if (!platform.value.nativeMenu || !hasNativeMenu()) {
+    items.push({ id: "palette", label: "Commands…" });
+  }
+  toolbarMenu.value = { items, x: box.right - 260, y: box.bottom + 4 };
+}
+
+function onToolbarSelect(id: string) {
+  toolbarMenu.value = null;
+  const tab = active.value;
+  if (!tab) return;
+  if (id === "history") toggleHistory();
+  else if (id === "activity") toggleActivity();
+  else if (id === "readOnly") workspace.setReadOnly(tab, !tab.readOnly);
+  else if (id === "palette") paletteOpen.value = true;
+  else if (id.startsWith("author:")) workspace.setFocusAuthor(tab, id.slice(7) || null);
+}
+
+/** The author the graph is focused on, by name (for the line under the branch). */
+const focusedAuthor = computed(() => {
+  const tab = active.value;
+  return tab?.authors.find((author) => personKey(author.name) === tab.focusAuthor)?.name ?? null;
+});
 
 function onGraphMenu(target: GraphContextTarget) {
   const tab = active.value;
@@ -969,96 +1028,71 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
       </div>
 
       <main class="flex min-w-0 flex-1 flex-col">
-        <div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-3 py-1.5 text-xs">
-          <span class="text-muted-foreground min-w-0 truncate" :title="active.path">
-            {{ active.path }}
-            <template v-if="active.headBranch"> · {{ active.headBranch }}</template>
-          </span>
-          <span v-if="active.loading" class="text-muted-foreground">Updating the graph…</span>
-          <button
-            v-if="active.highlightLane !== null"
-            class="bg-accent hover:bg-accent/70 flex shrink-0 items-center gap-1 rounded px-2 py-0.5 whitespace-nowrap"
-            title="Remove the highlight"
-            @click="workspace.clearHighlight(active)"
-          >
-            Highlighting {{ highlightName }} ✕
-          </button>
-          <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-            <Button
-              v-if="!platform.nativeMenu || !hasNativeMenu()"
-              size="sm"
-              variant="outline"
-              title="Every action of the application (Ctrl+K)"
-              @click="paletteOpen = true"
-            >
-              <Command class="size-3.5" />
-              Commands
-            </Button>
-            <Button
-              size="sm"
-              :variant="searchOpen ? 'default' : 'outline'"
-              title="Search the commits (Cmd/Ctrl+F)"
-              aria-label="Search the commits"
-              :aria-pressed="searchOpen"
-              @click="toggleSearch"
-            >
-              <Search class="size-3.5" />
-              Search
-            </Button>
-            <div v-if="active.authors.length > 1" class="flex items-center gap-1">
-              <select
-                class="border-input bg-background h-8 max-w-40 rounded-md border px-2 text-xs"
-                :class="{ 'border-primary ring-primary/40 ring-1': active.focusAuthor !== null }"
-                :value="active.focusAuthor ?? ''"
-                title="Fade the commits of everyone else"
-                aria-label="Focus on an author"
-                @change="
-                  workspace.setFocusAuthor(active, ($event.target as HTMLSelectElement).value)
-                "
-              >
-                <option value="">All authors</option>
-                <option
-                  v-for="author in active.authors"
-                  :key="author.name"
-                  :value="personKey(author.name)"
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-3 py-1.5 text-xs">
+          <div class="min-w-48 flex-1">
+            <div class="truncate text-[13px]" :title="active.path">
+              <span class="text-muted-foreground">{{ active.path }}</span>
+              <template v-if="active.headBranch">
+                · <strong class="font-semibold">{{ active.headBranch }}</strong>
+              </template>
+            </div>
+            <div class="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span v-if="active.status" class="inline-flex max-w-full min-w-0 items-center gap-2">
+                <span class="inline-flex min-w-0 items-center gap-1.5">
+                  <span
+                    class="size-2 shrink-0 rounded-full"
+                    :class="active.status.behind ? 'bg-amber-500' : 'bg-emerald-500'"
+                  />
+                  <span class="truncate" :title="active.status.upstream ?? undefined">
+                    {{ active.status.upstream ?? "no upstream" }}
+                  </span>
+                </span>
+                <span
+                  v-if="active.status.upstream"
+                  class="bg-muted shrink-0 rounded-full border px-2 font-medium tabular-nums"
+                  :class="{
+                    'border-amber-500/40 text-amber-600 dark:text-amber-400': active.status.behind,
+                  }"
+                  title="Commits to send, commits to bring in"
                 >
-                  {{ author.name }} ({{ author.count }})
-                </option>
-              </select>
+                  ↑{{ active.status.ahead }} ↓{{ active.status.behind }}
+                </span>
+              </span>
+              <span v-if="active.loading">Updating the graph…</span>
+              <span
+                v-if="active.readOnly"
+                class="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 text-amber-600 dark:text-amber-400"
+                title="Read-only mode is on: nothing can be changed."
+              >
+                <Lock class="size-3" /> read-only
+              </span>
               <button
-                v-if="active.focusAuthor !== null"
-                class="text-muted-foreground hover:text-foreground rounded p-1"
+                v-if="focusedAuthor"
+                class="bg-accent hover:bg-accent/70 inline-flex items-center gap-1 rounded-full px-2 whitespace-nowrap"
                 title="Remove the author focus"
-                aria-label="Remove the author focus"
                 @click="workspace.setFocusAuthor(active, null)"
               >
-                <X class="size-3.5" />
+                Focus: {{ focusedAuthor }} <X class="size-3" />
+              </button>
+              <button
+                v-if="active.highlightLane !== null"
+                class="bg-accent hover:bg-accent/70 inline-flex items-center gap-1 rounded-full px-2 whitespace-nowrap"
+                title="Remove the highlight"
+                @click="workspace.clearHighlight(active)"
+              >
+                Highlighting {{ highlightName }} <X class="size-3" />
               </button>
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              :disabled="headRow === null"
-              :title="`Scroll the graph to where you are (${headLabel})`"
-              @click="goToHead"
+          </div>
+          <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <div
+              class="divide-border inline-flex divide-x overflow-hidden rounded-lg border"
+              role="group"
+              aria-label="Remotes"
             >
-              <Crosshair class="size-3.5" />
-              Go to HEAD
-            </Button>
-            <div class="flex gap-1" role="group" aria-label="Remotes">
               <Button
-                size="sm"
-                variant="outline"
-                :title="active.readOnly ? 'Read-only mode is on.' : 'Put the changes aside'"
-                :disabled="active.busy || active.readOnly"
-                @click="workspace.askStash(active)"
-              >
-                <Archive class="size-3.5" />
-                Stash
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
+                variant="ghost"
+                class="rounded-none"
                 title="Download new commits from the remotes"
                 :disabled="active.remote !== null"
                 @click="workspace.fetchRemote(active)"
@@ -1067,8 +1101,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                 Fetch
               </Button>
               <Button
-                size="sm"
-                variant="outline"
+                :variant="active.status?.behind && !active.status.ahead ? 'default' : 'ghost'"
+                class="rounded-none"
                 :title="
                   active.readOnly
                     ? 'Read-only mode is on.'
@@ -1081,15 +1115,20 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                 Pull
                 <span
                   v-if="active.status?.behind"
-                  class="bg-primary text-primary-foreground rounded px-1 text-[10px] leading-4"
+                  :class="
+                    active.status.ahead
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-primary-foreground text-primary'
+                  "
+                  class="rounded px-1 text-[10px] leading-4"
                   :title="`${active.status.behind} commit(s) to bring in`"
                 >
                   {{ active.status.behind }}
                 </span>
               </Button>
               <Button
-                size="sm"
-                variant="outline"
+                :variant="active.status?.ahead && !active.status.behind ? 'default' : 'ghost'"
+                class="rounded-none"
                 :title="
                   active.readOnly ? 'Read-only mode is on.' : 'Send this branch to its upstream'
                 "
@@ -1100,45 +1139,61 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                 Push
                 <span
                   v-if="active.status?.ahead"
-                  class="bg-primary text-primary-foreground rounded px-1 text-[10px] leading-4"
+                  :class="
+                    active.status.behind
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-primary-foreground text-primary'
+                  "
+                  class="rounded px-1 text-[10px] leading-4"
                   :title="`${active.status.ahead} commit(s) to send`"
                 >
                   {{ active.status.ahead }}
                 </span>
               </Button>
             </div>
-            <Button
-              size="sm"
-              :variant="active.readOnly ? 'default' : 'outline'"
-              :title="
-                active.readOnly
-                  ? 'Read-only mode is on: nothing can be changed. Click to allow changes.'
-                  : 'Allow changes (click for read-only mode)'
-              "
-              :aria-pressed="active.readOnly"
-              @click="workspace.setReadOnly(active, !active.readOnly)"
-            >
-              <component :is="active.readOnly ? Lock : LockOpen" class="size-3.5" />
-              {{ active.readOnly ? "Read-only" : "Editable" }}
-            </Button>
-            <Button
-              size="sm"
-              :variant="workspace.historyOpen.value ? 'default' : 'outline'"
-              title="Where HEAD has been, and a way back"
-              @click="toggleHistory"
-            >
-              <History class="size-3.5" />
-              History
-            </Button>
-            <Button
-              size="sm"
-              :variant="workspace.activityOpen.value ? 'default' : 'outline'"
-              title="The git commands run by the app"
-              @click="toggleActivity"
-            >
-              <ScrollText class="size-3.5" />
-              Activity
-            </Button>
+            <div class="flex gap-1" role="group" aria-label="Tools">
+              <Button
+                size="icon"
+                :variant="searchOpen ? 'default' : 'ghost'"
+                title="Search the commits (Cmd/Ctrl+F)"
+                aria-label="Search the commits"
+                :aria-pressed="searchOpen"
+                @click="toggleSearch"
+              >
+                <Search class="size-4" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                :disabled="headRow === null"
+                :title="`Scroll the graph to where you are (${headLabel})`"
+                aria-label="Go to HEAD"
+                @click="goToHead"
+              >
+                <Crosshair class="size-4" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                :title="active.readOnly ? 'Read-only mode is on.' : 'Put the changes aside'"
+                aria-label="Stash"
+                :disabled="active.busy || active.readOnly"
+                @click="workspace.askStash(active)"
+              >
+                <Archive class="size-4" />
+              </Button>
+              <Button
+                size="icon"
+                :variant="toolbarMenu ? 'secondary' : 'ghost'"
+                title="History, activity, author focus, read-only mode"
+                aria-label="More"
+                aria-haspopup="menu"
+                :aria-expanded="toolbarMenu !== null"
+                @click="toolbarMenu ? (toolbarMenu = null) : openToolbarMenu($event)"
+              >
+                <Ellipsis class="size-4" />
+              </Button>
+            </div>
           </div>
         </div>
 
@@ -1351,6 +1406,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
         :y="moreMenu.y"
         @select="onMoreSelect"
         @close="moreMenu = null"
+      />
+      <ContextMenu
+        v-if="toolbarMenu"
+        :items="toolbarMenu.items"
+        :x="toolbarMenu.x"
+        :y="toolbarMenu.y"
+        @select="onToolbarSelect"
+        @close="toolbarMenu = null"
       />
       <ContextMenu
         v-if="fileMenu"
