@@ -445,7 +445,7 @@ pub struct PlatformInfo {
     pub terminals: Vec<AppChoice>,
     /// "Finder", "Explorer" or "the file manager".
     pub file_manager: &'static str,
-    /// The system has a native menu bar (the others use the command palette).
+    /// The system shows the native menu bar (every system does; the palette lists the same actions).
     pub native_menu: bool,
 }
 
@@ -455,7 +455,7 @@ pub fn info(os: Os) -> PlatformInfo {
         editors: editors(os),
         terminals: terminals(os),
         file_manager: os.file_manager(),
-        native_menu: os == Os::Mac,
+        native_menu: true,
     }
 }
 
@@ -636,7 +636,7 @@ mod tests {
         assert!(mac.native_menu);
         assert_eq!(mac.file_manager, "Finder");
         let windows = info(Os::Windows);
-        assert!(!windows.native_menu);
+        assert!(windows.native_menu);
         assert_eq!(windows.terminals[0].id, "wt");
         assert_eq!(info(Os::Linux).os, "linux");
     }

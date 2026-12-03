@@ -293,7 +293,7 @@ export interface PlatformInfo {
   terminals: Array<{ id: string; label: string }>;
   /** "Finder", "Explorer" or "the file manager". */
   fileManager: string;
-  /** There is a native menu bar (the other systems use the command palette). */
+  /** The native menu bar is shown (every system; the command palette lists the same actions). */
   nativeMenu: boolean;
 }
 

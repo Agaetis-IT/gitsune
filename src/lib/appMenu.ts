@@ -23,6 +23,8 @@ export interface AppMenuState {
   terminalLabel: string;
   /** What the program that shows folders is called (Finder, Explorer...). */
   fileManager: string;
+  /** The system: some entries exist on one only (Services on a Mac, Quit as an entry elsewhere). */
+  os: "macos" | "linux" | "windows";
 }
 
 export type PredefinedItem =
@@ -100,11 +102,17 @@ function branchMenu(
   return { kind: "submenu", label, items, enabled: enabled && names.length > 0 };
 }
 
-/** The whole menu bar: the application, File, Edit, Repository, Branch, View, Window. */
+/**
+ * The whole menu bar: the application, File, Edit, Repository, Branch, View, Window. Linux has no
+ * Edit (its menu cannot undo or redo) and, with Windows, no Window menu (the title bar has it) and
+ * no Full Screen.
+ */
 export function buildMenuModel(state: AppMenuState): MenuNode[] {
   const repo = state.hasRepo;
   const write = repo && state.canWrite;
   const remote = repo && !state.remoteBusy;
+
+  const mac = state.os === "macos";
 
   const recents: MenuNode[] = state.recents
     .slice(0, MAX_MENU_RECENTS)
@@ -123,13 +131,17 @@ export function buildMenuModel(state: AppMenuState): MenuNode[] {
         item("checkUpdates", "Check for Updates…", true),
         item("diagnostics", "Diagnostics…", true),
         separator,
-        predefined("Services"),
-        separator,
-        predefined("Hide"),
-        predefined("HideOthers"),
-        predefined("ShowAll"),
-        separator,
-        predefined("Quit"),
+        ...(mac
+          ? [
+              predefined("Services"),
+              separator,
+              predefined("Hide"),
+              predefined("HideOthers"),
+              predefined("ShowAll"),
+              separator,
+              predefined("Quit"),
+            ]
+          : [item("quit", "Quit", true, "Ctrl+Q")]),
       ],
     },
     {
@@ -144,19 +156,23 @@ export function buildMenuModel(state: AppMenuState): MenuNode[] {
         item("previousTab", "Previous Tab", state.tabCount > 1, "Ctrl+Shift+Tab"),
       ],
     },
-    {
-      kind: "submenu",
-      label: "Edit",
-      items: [
-        predefined("Undo"),
-        predefined("Redo"),
-        separator,
-        predefined("Cut"),
-        predefined("Copy"),
-        predefined("Paste"),
-        predefined("SelectAll"),
-      ],
-    },
+    ...(state.os === "linux"
+      ? []
+      : [
+          {
+            kind: "submenu",
+            label: "Edit",
+            items: [
+              predefined("Undo"),
+              predefined("Redo"),
+              separator,
+              predefined("Cut"),
+              predefined("Copy"),
+              predefined("Paste"),
+              predefined("SelectAll"),
+            ],
+          } satisfies MenuNode,
+        ]),
     {
       kind: "submenu",
       label: "Repository",
@@ -203,15 +219,18 @@ export function buildMenuModel(state: AppMenuState): MenuNode[] {
         item("toggleRemotes", "Hide or Show Remote Branches", repo),
         item("history", "History of Positions", repo, "CmdOrCtrl+Shift+Y", state.historyOpen),
         item("activity", "Activity Log", repo, "CmdOrCtrl+Shift+A", state.activityOpen),
-        separator,
-        predefined("Fullscreen"),
+        ...(mac ? [separator, predefined("Fullscreen")] : []),
       ],
     },
-    {
-      kind: "submenu",
-      label: "Window",
-      items: [predefined("Minimize"), predefined("Maximize")],
-    },
+    ...(mac
+      ? [
+          {
+            kind: "submenu",
+            label: "Window",
+            items: [predefined("Minimize"), predefined("Maximize")],
+          } satisfies MenuNode,
+        ]
+      : []),
   ];
 }
 

@@ -54,6 +54,7 @@ import { usePlatform } from "@/composables/usePlatform";
 import { type AppMenuState, buildMenuModel, parseMenuAction } from "@/lib/appMenu";
 import { revealInFinder } from "@/lib/api";
 import { hasNativeMenu, setNativeMenu } from "@/lib/nativeMenu";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSettings } from "@/composables/useSettings";
 import { type SearchMode, useWorkspace } from "@/composables/useWorkspace";
 import type {
@@ -812,6 +813,7 @@ const menuState = computed<AppMenuState>(() => {
     editorLabel: integrations.editorLabel(),
     terminalLabel: integrations.terminalLabel(),
     fileManager: platform.value.fileManager,
+    os: platform.value.os,
   };
 });
 
@@ -835,6 +837,9 @@ function onMenuAction(id: string) {
       return;
     case "diagnostics":
       diagnostics.openDiagnostics();
+      return;
+    case "quit":
+      void getCurrentWindow().close();
       return;
     case "checkUpdates":
       void updates.checkNow();
