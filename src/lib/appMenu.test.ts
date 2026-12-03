@@ -27,6 +27,7 @@ const STATE: AppMenuState = {
   editorLabel: "Zed",
   fileManager: "Finder",
   terminalLabel: "Terminal",
+  os: "macos",
 };
 
 function search(nodes: readonly MenuNode[], label: string): MenuNode | undefined {
@@ -56,6 +57,18 @@ describe("application menu", () => {
   it("has the menus in the usual order", () => {
     const labels = buildMenuModel(STATE).map((n) => (n.kind === "submenu" ? n.label : ""));
     expect(labels).toEqual(["Gitsune", "File", "Edit", "Repository", "Branch", "View", "Window"]);
+  });
+
+  it("keeps to the entries each system supports", () => {
+    const top = (os: AppMenuState["os"]) =>
+      buildMenuModel({ ...STATE, os }).map((n) => (n.kind === "submenu" ? n.label : ""));
+    expect(top("windows")).toEqual(["Gitsune", "File", "Edit", "Repository", "Branch", "View"]);
+    expect(top("linux")).toEqual(["Gitsune", "File", "Repository", "Branch", "View"]);
+    for (const os of ["windows", "linux"] as const) {
+      const model = buildMenuModel({ ...STATE, os });
+      expect(find(model, "Quit").kind).toBe("item");
+      expect(JSON.stringify(model)).not.toMatch(/Services|HideOthers|Fullscreen/);
+    }
   });
 
   it("uses no accelerator twice", () => {

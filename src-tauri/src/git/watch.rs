@@ -8,14 +8,15 @@ use gix::ThreadSafeRepository;
 use notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 
-use super::refs::{RefInfo, list_refs};
+use super::refs::{RefInfo, list_refs, list_stash_refs};
 
 /// Keeps watching for as long as it lives.
 pub struct RepoWatcher {
     pub(super) _debouncer: Debouncer<RecommendedWatcher>,
 }
 
-/// The refs of a repository and where HEAD points: what a graph depends on.
+/// The refs of a repository (stashes included, they are in the graph) and where HEAD points:
+/// what a graph depends on.
 #[derive(PartialEq, Eq)]
 struct RefsState {
     refs: Vec<RefInfo>,
@@ -28,14 +29,14 @@ fn refs_state(repo: &ThreadSafeRepository) -> Option<RefsState> {
         .head_id()
         .ok()
         .map(|id| id.to_string());
-    Some(RefsState {
-        refs: list_refs(repo).ok()?,
-        head,
-    })
+    let mut refs = list_refs(repo).ok()?;
+    refs.extend(list_stash_refs(repo));
+    Some(RefsState { refs, head })
 }
 
-/// Paths whose change can move a ref: `HEAD`, `packed-refs`, and anything under `refs/`
-/// (lock files excluded). Everything else in the git directory (objects, index, logs...) is noise.
+/// Paths whose change can move a ref: `HEAD`, `packed-refs`, anything under `refs/` (lock files
+/// excluded) and the reflog of the stashes (dropping an older stash changes nothing else).
+/// Everything else in the git directory (objects, index, other logs...) is noise.
 struct RelevantPaths {
     /// (git dir, common dir) as given by the repository and as canonicalized: depending on the
     /// platform, events carry either form (on macOS `/var` is really `/private/var`).
@@ -66,6 +67,7 @@ impl RelevantPaths {
             path == git_dir.join("HEAD")
                 || path == common_dir.join("packed-refs")
                 || path.starts_with(common_dir.join("refs"))
+                || path == common_dir.join("logs").join("refs").join("stash")
         })
     }
 }
@@ -122,6 +124,12 @@ pub fn watch_refs(
     let refs_dir = local.common_dir().join("refs");
     if refs_dir.is_dir() {
         watch(watcher, &refs_dir, RecursiveMode::Recursive)?;
+    }
+    // Only the stashes are read from a reflog; watching this folder does not wake the watcher for
+    // the other refs. Created by the first stash, which also moves `refs/stash`.
+    let stash_log_dir = local.common_dir().join("logs").join("refs");
+    if stash_log_dir.is_dir() {
+        watch(watcher, &stash_log_dir, RecursiveMode::NonRecursive)?;
     }
     Ok(RepoWatcher {
         _debouncer: debouncer,
@@ -201,6 +209,33 @@ mod tests {
         assert!(
             wait_for(&calls, after_branch + 1),
             "no change reported for a checkout"
+        );
+    }
+
+    #[test]
+    fn a_stash_made_and_an_older_one_dropped_are_reported() {
+        let tmp = repo_with_commit();
+        let dir = tmp.path();
+        std::fs::write(dir.join("first.txt"), "invented 0\n").unwrap();
+        git(dir, &["add", "first.txt"]);
+        commit(dir, "add a file");
+        for name in ["a", "b"] {
+            std::fs::write(dir.join("first.txt"), format!("invented {name}\n")).unwrap();
+            git(dir, &["stash", "push", "-q", "-m", name]);
+        }
+        let (_watcher, calls) = watched(dir);
+
+        std::fs::write(dir.join("first.txt"), "invented c\n").unwrap();
+        git(dir, &["stash", "push", "-q", "-m", "c"]);
+        assert!(wait_for(&calls, 1), "no change reported for a stash");
+        settle();
+        let after_stash = calls.load(Ordering::SeqCst);
+
+        // The newest stash stays: only the reflog tells that an older one is gone.
+        git(dir, &["stash", "drop", "-q", "stash@{2}"]);
+        assert!(
+            wait_for(&calls, after_stash + 1),
+            "no change reported for a dropped stash"
         );
     }
 

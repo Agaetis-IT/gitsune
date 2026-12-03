@@ -1451,6 +1451,12 @@ export function createWorkspace(
 
   // ---------- stash, cherry-pick, revert and reset ----------
 
+  /** The stashes are stations of the graph: it is drawn again when one is made, used or dropped. */
+  function reloadStashes(tab: RepoTab): void {
+    void loadStashes(tab);
+    void refreshGraph(tab);
+  }
+
   async function loadStashes(tab: RepoTab): Promise<void> {
     try {
       tab.stashes = await backend.stashes(tab.id);
@@ -1494,7 +1500,7 @@ export function createWorkspace(
     if (!status) return;
     applyStatus(tab, status, true);
     closeDialog(tab);
-    void loadStashes(tab);
+    reloadStashes(tab);
     notify("info", "Your changes are in the stash.");
   }
 
@@ -1505,7 +1511,7 @@ export function createWorkspace(
         ? backend.stashPop(tab.id, stash.reference, stash.id, false)
         : backend.stashApply(tab.id, stash.reference, stash.id, false),
     );
-    void loadStashes(tab);
+    reloadStashes(tab);
     if (!status) {
       reportInline(tab);
       void refreshStatus(tab, true);
@@ -1517,7 +1523,7 @@ export function createWorkspace(
 
   async function dropStash(tab: RepoTab, stash: StashEntry): Promise<void> {
     const dropped = await write(tab, () => backend.stashDrop(tab.id, stash.reference, stash.id));
-    void loadStashes(tab);
+    reloadStashes(tab);
     if (!dropped) return;
     closeDialog(tab);
     applyStatus(tab, dropped.status);
@@ -1528,7 +1534,7 @@ export function createWorkspace(
           backend.stashRestore(tab.id, dropped.id, dropped.message),
         );
         if (status) applyStatus(tab, status);
-        void loadStashes(tab);
+        reloadStashes(tab);
         if (status) notify("info", "The stash is back in the list.");
       },
     });

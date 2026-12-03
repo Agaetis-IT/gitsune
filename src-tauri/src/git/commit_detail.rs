@@ -134,6 +134,28 @@ fn first_parent_tree<'r>(
     }
 }
 
+/// The tree of the untracked files of a stash made with `--include-untracked`: git keeps them in
+/// a third parent (a commit with no parent, "untracked files on <branch>"), not in the stash itself.
+fn stash_untracked_tree<'r>(
+    repo: &'r gix::Repository,
+    commit: &gix::Commit<'r>,
+) -> Option<gix::Tree<'r>> {
+    let parents: Vec<_> = commit.parent_ids().collect();
+    if parents.len() != 3 {
+        return None;
+    }
+    let third = repo.find_commit(parents[2]).ok()?;
+    let is_untracked = third.parent_ids().next().is_none()
+        && third
+            .message_raw_sloppy()
+            .starts_with(b"untracked files on");
+    if is_untracked {
+        third.tree().ok()
+    } else {
+        None
+    }
+}
+
 /// The tree a commit is compared with: the tree of `base` when given, else its first parent's.
 fn base_tree<'r>(
     repo: &'r gix::Repository,
@@ -179,13 +201,25 @@ fn detail_against(
     let parent_ids: Vec<ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
     let parent_tree = base_tree(&repo, &commit, id, base)?;
 
-    let changes = repo
+    let mut changes = repo
         .diff_tree_to_tree(Some(&parent_tree), Some(&tree), None)
         .map_err(|e| format!("cannot diff {id}: {e}"))?;
+    // The untracked files of a stash are new files: listed after the tracked changes.
+    let untracked = match base {
+        None => stash_untracked_tree(&repo, &commit),
+        Some(_) => None,
+    };
+    let untracked_start = changes.len();
+    if let Some(untracked) = &untracked {
+        changes.extend(
+            repo.diff_tree_to_tree(Some(&repo.empty_tree()), Some(untracked), None)
+                .map_err(|e| format!("cannot diff {id}: {e}"))?,
+        );
+    }
 
     let mut files: BTreeMap<String, FileChange> = BTreeMap::new();
     let mut sides: BTreeMap<String, (Option<Side>, Option<Side>)> = BTreeMap::new();
-    for change in changes {
+    for (position, change) in changes.into_iter().enumerate() {
         use gix::object::tree::diff::ChangeDetached as C;
         let (path, old_path, old, new, renamed) = match change {
             C::Addition {
@@ -253,6 +287,10 @@ fn detail_against(
             .flatten()
             .any(|s| s.kind == EntryKind::Tree)
         {
+            continue;
+        }
+        // A path of the stash itself wins over the same path among its untracked files.
+        if position >= untracked_start && files.contains_key(&path) {
             continue;
         }
         sides.insert(path.clone(), (old, new));
@@ -375,9 +413,16 @@ fn file_diff_against(
             kind: e.mode().kind(),
         }))
     };
-    let new = lookup(&tree, path)?;
+    let mut new = lookup(&tree, path)?;
     let old_at = old_path.unwrap_or(path);
-    let old = lookup(&parent_tree, old_at)?;
+    let mut old = lookup(&parent_tree, old_at)?;
+    if old.is_none() && new.is_none() && base.is_none() {
+        // An untracked file of a stash: it is only in its third parent.
+        if let Some(untracked) = stash_untracked_tree(&repo, &commit) {
+            new = lookup(&untracked, path)?;
+            old = None;
+        }
+    }
     if old.is_none() && new.is_none() {
         return Err(format!("{path} is not changed by {id}"));
     }

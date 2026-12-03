@@ -28,6 +28,7 @@ const STATE: AppMenuState = {
   editorLabel: "Zed",
   fileManager: "Finder",
   terminalLabel: "Terminal",
+  os: "macos",
 };
 
 describe("paletteEntries", () => {
