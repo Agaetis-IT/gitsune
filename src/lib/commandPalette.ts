@@ -84,6 +84,11 @@ export function rankEntries(
 
 /** `CmdOrCtrl+Shift+F` as the user reads it: `⌘⇧F` on a Mac, `Ctrl+Shift+F` elsewhere. */
 export function formatAccelerator(accelerator: string, mac: boolean): string {
+  return acceleratorKeys(accelerator, mac).join(mac ? "" : "+");
+}
+
+/** The keys of a shortcut, one by one, each as the system writes it (⌘ on a Mac, Ctrl elsewhere). */
+export function acceleratorKeys(accelerator: string, mac: boolean): string[] {
   const parts = accelerator.split("+");
   const key = parts[parts.length - 1];
   const symbols: Record<string, [string, string]> = {
@@ -92,7 +97,7 @@ export function formatAccelerator(accelerator: string, mac: boolean): string {
     Alt: ["⌥", "Alt"],
   };
   const mods = parts.slice(0, -1).map((mod) => symbols[mod]?.[mac ? 0 : 1] ?? mod);
-  return mac ? [...mods, key].join("") : [...mods, key].join("+");
+  return [...mods, key];
 }
 
 /** The ids of the entries run lately, newest first, without repeats, at most `limit`. */

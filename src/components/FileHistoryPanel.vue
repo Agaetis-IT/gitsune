@@ -27,7 +27,7 @@ function show(entry: FileHistoryEntry) {
 <template>
   <aside
     v-if="tab.fileHistory"
-    class="bg-background absolute top-0 right-0 z-40 flex h-full w-[28rem] max-w-full flex-col border-l shadow-lg"
+    class="bg-background absolute top-0 right-0 z-40 flex h-full w-[28rem] max-w-full flex-col border-l shadow-dialog"
     aria-label="History of a file"
   >
     <header class="flex items-center gap-2 border-b px-3 py-2">

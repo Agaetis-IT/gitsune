@@ -1046,7 +1046,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                 <span class="inline-flex min-w-0 items-center gap-1.5">
                   <span
                     class="size-2 shrink-0 rounded-full"
-                    :class="active.status.behind ? 'bg-amber-500' : 'bg-emerald-500'"
+                    :class="active.status.behind ? 'bg-status-modified' : 'bg-status-added'"
                   />
                   <span class="truncate" :title="active.status.upstream ?? undefined">
                     {{ active.status.upstream ?? "no upstream" }}
@@ -1056,7 +1056,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                   v-if="active.status.upstream"
                   class="bg-muted shrink-0 rounded-full border px-2 font-medium tabular-nums"
                   :class="{
-                    'border-amber-500/40 text-amber-600 dark:text-amber-400': active.status.behind,
+                    'border-status-modified/40 text-status-modified': active.status.behind,
                   }"
                   title="Commits to send, commits to bring in"
                 >
@@ -1066,7 +1066,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
               <span v-if="active.loading">Updating the graph…</span>
               <span
                 v-if="active.readOnly"
-                class="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 text-amber-600 dark:text-amber-400"
+                class="inline-flex items-center gap-1 rounded-full border border-status-modified/40 bg-status-modified/10 px-2 text-status-modified"
                 title="Read-only mode is on: nothing can be changed."
               >
                 <Lock class="size-3" /> read-only
@@ -1219,7 +1219,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             v-if="searchOpen"
             :key="active.id"
             ref="searchBar"
-            class="absolute top-2 right-6 z-30 shadow-md"
+            class="absolute top-2 right-6 z-30 shadow-popover"
             :query="active.search.query"
             :mode="active.searchMode"
             :total="active.search.total"
@@ -1269,7 +1269,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           />
           <button
             v-if="headSide"
-            class="bg-primary text-primary-foreground absolute left-1/2 z-10 -translate-x-1/2 rounded-full px-3 py-1 text-xs shadow-md"
+            class="bg-primary text-primary-foreground absolute left-1/2 z-10 -translate-x-1/2 rounded-full px-3 py-1 text-xs shadow-popover"
             :class="headSide === 'above' ? 'top-12' : 'bottom-3'"
             :title="`You are on ${headLabel}: click to go there`"
             @click="goToHead"

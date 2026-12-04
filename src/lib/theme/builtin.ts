@@ -1,4 +1,4 @@
-import type { Theme, ThemeVariant } from "./types";
+import type { RoleColors, Theme, ThemeVariant } from "./types";
 
 interface Base {
   bg: string;
@@ -55,7 +55,136 @@ const theme = (id: string, name: string, light: Base, dark: Base): Theme => ({
   dark: variant(dark),
 });
 
-export const DEFAULT_THEME_ID = "default";
+export const DEFAULT_THEME_ID = "gitsune";
+
+/** The role colors of the Gitsune theme: also those of a theme with no colorful lane. */
+export const GITSUNE_ROLES: { light: RoleColors; dark: RoleColors } = {
+  light: {
+    brand: "#c4392a",
+    "brand-foreground": "#ffffff",
+    "brand-subtle": "#fbe6df",
+    "status-added": "#0e7a52",
+    "status-modified": "#946500",
+    "status-deleted": "#b3133c",
+    "status-renamed": "#0a76a3",
+    "ref-local": "#c96a0c",
+    "ref-remote": "#11895c",
+  },
+  dark: {
+    brand: "#ff6a55",
+    "brand-foreground": "#12162e",
+    "brand-subtle": "#3a1f2a",
+    "status-added": "#3ddc97",
+    "status-modified": "#ffc247",
+    "status-deleted": "#ff7088",
+    "status-renamed": "#4cc9f0",
+    "ref-local": "#ff9f43",
+    "ref-remote": "#3ddc97",
+  },
+};
+
+/**
+ * The theme of the design system: Kami, a warm washi paper, in light mode, and Yoru, the ink
+ * blue night of the icon, in dark mode. Vermilion (`brand`) marks what is yours, now.
+ */
+const GITSUNE: Theme = {
+  id: DEFAULT_THEME_ID,
+  name: "Gitsune",
+  builtin: true,
+  radius: 0.625,
+  light: {
+    colors: {
+      background: "#fbf8f3",
+      foreground: "#12162e",
+      card: "#ffffff",
+      "card-foreground": "#12162e",
+      popover: "#ffffff",
+      "popover-foreground": "#12162e",
+      primary: "#12162e",
+      "primary-foreground": "#ffffff",
+      secondary: "#f1ebe1",
+      "secondary-foreground": "#12162e",
+      muted: "#f1ebe1",
+      "muted-foreground": "#5b5f7a",
+      accent: "#ece5d9",
+      "accent-foreground": "#12162e",
+      destructive: "#b3133c",
+      border: "#e3dccf",
+      input: "#d6cebf",
+      ring: "#c4392a",
+    },
+    syntax: {
+      keyword: "#7a3fd1",
+      string: "#0e7a52",
+      number: "#a35a00",
+      function: "#0a6f9c",
+      type: "#0f7a70",
+      comment: "#6b6f88",
+    },
+    roles: GITSUNE_ROLES.light,
+    lanes: [
+      "#b07d00",
+      "#d6336c",
+      "#0a87b8",
+      "#11895c",
+      "#8a4ddb",
+      "#d4402c",
+      "#4757d6",
+      "#0f8a7f",
+      "#5f8c17",
+      "#c96a0c",
+      "#a8439b",
+      "#8c6a4a",
+    ],
+    anonymous: "#7d8096",
+  },
+  dark: {
+    colors: {
+      background: "#0e1126",
+      foreground: "#f6f1e9",
+      card: "#151933",
+      "card-foreground": "#f6f1e9",
+      popover: "#1a1e3c",
+      "popover-foreground": "#f6f1e9",
+      primary: "#f6f1e9",
+      "primary-foreground": "#12162e",
+      secondary: "#222746",
+      "secondary-foreground": "#f6f1e9",
+      muted: "#1e2341",
+      "muted-foreground": "#a2a6c2",
+      accent: "#262b4d",
+      "accent-foreground": "#f6f1e9",
+      destructive: "#ff7088",
+      border: "#2a2f52",
+      input: "#343a60",
+      ring: "#ff6a55",
+    },
+    syntax: {
+      keyword: "#c39bff",
+      string: "#5fe3a8",
+      number: "#ffb35c",
+      function: "#6fd3f5",
+      type: "#4fd1c2",
+      comment: "#8a8fae",
+    },
+    roles: GITSUNE_ROLES.dark,
+    lanes: [
+      "#ffc247",
+      "#ff6b9d",
+      "#4cc9f0",
+      "#3ddc97",
+      "#b57bff",
+      "#ff7a5c",
+      "#7c8cff",
+      "#2ec4b6",
+      "#a3d95b",
+      "#ff9f43",
+      "#e07ad9",
+      "#c9a27a",
+    ],
+    anonymous: "#6f7494",
+  },
+};
 
 /** The colors of one Catppuccin flavor (https://catppuccin.com/palette). */
 interface Flavor {
@@ -206,8 +335,9 @@ function catppuccin(f: Flavor): Base {
 }
 
 export const BUILTIN_THEMES: readonly Theme[] = [
+  GITSUNE,
   theme(
-    DEFAULT_THEME_ID,
+    "default",
     "Default",
     {
       bg: "#ffffff",

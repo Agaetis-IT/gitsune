@@ -75,6 +75,26 @@ export const SYNTAX_LABELS: Record<SyntaxToken, string> = {
   comment: "Comments",
 };
 
+/**
+ * Colors with a meaning of their own (the design system's roles). A theme may set them; the
+ * ones it leaves out are drawn from its other colors, see `rolesOf` in `roles.ts`.
+ */
+export const ROLE_TOKENS = [
+  "brand",
+  "brand-foreground",
+  "brand-subtle",
+  "status-added",
+  "status-modified",
+  "status-deleted",
+  "status-renamed",
+  "ref-local",
+  "ref-remote",
+] as const;
+
+export type RoleToken = (typeof ROLE_TOKENS)[number];
+
+export type RoleColors = Record<RoleToken, string>;
+
 /** Fonts and size of the interface; what is left out is the default of the application. */
 export interface ThemeFonts {
   /** The font of the interface (a CSS font-family list). */
@@ -94,6 +114,8 @@ export interface ThemeVariant {
    * from its lane colors, see `syntaxOf`.
    */
   syntax?: SyntaxColors;
+  /** The role colors the theme sets itself; the others are drawn from its colors. */
+  roles?: Partial<RoleColors>;
   /** Colors of the branch lines of the graph, by palette index. */
   lanes: string[];
   /** Color of lines that belong to no named branch. */
@@ -158,12 +180,28 @@ const isVariant = (value: unknown): value is ThemeVariant => {
   );
 };
 
-const cloneVariant = (variant: ThemeVariant): ThemeVariant => ({
-  colors: { ...variant.colors },
-  lanes: [...variant.lanes],
-  anonymous: variant.anonymous,
-  ...(isSyntax(variant.syntax) ? { syntax: { ...variant.syntax } } : {}),
-});
+/** The valid role colors of a variant; anything else is left out. */
+const parseRoles = (value: unknown): Partial<RoleColors> | undefined => {
+  if (typeof value !== "object" || value === null) return undefined;
+  const raw = value as Record<string, unknown>;
+  const roles: Partial<RoleColors> = {};
+  for (const token of ROLE_TOKENS) {
+    const color = raw[token];
+    if (isColor(color)) roles[token] = color;
+  }
+  return Object.keys(roles).length > 0 ? roles : undefined;
+};
+
+const cloneVariant = (variant: ThemeVariant): ThemeVariant => {
+  const roles = parseRoles(variant.roles);
+  return {
+    colors: { ...variant.colors },
+    lanes: [...variant.lanes],
+    anonymous: variant.anonymous,
+    ...(isSyntax(variant.syntax) ? { syntax: { ...variant.syntax } } : {}),
+    ...(roles ? { roles } : {}),
+  };
+};
 
 /**
  * Reads a theme from JSON (an import, or what was stored). A theme with one variant only is
