@@ -1,8 +1,10 @@
 import { computed, ref, watchEffect } from "vue";
-import { BUILTIN_THEMES, DEFAULT_THEME_ID } from "@/lib/theme/builtin";
+import { BUILTIN_THEMES, DEFAULT_THEME_ID, GITSUNE_ROLES } from "@/lib/theme/builtin";
+import { rolesOf } from "@/lib/theme/roles";
 import {
   COLOR_TOKENS,
   duplicateTheme,
+  ROLE_TOKENS,
   parseTheme,
   SYNTAX_TOKENS,
   syntaxOf,
@@ -111,6 +113,15 @@ export function applyVariant(root: HTMLElement, themeToApply: Theme, isDarkMode:
 
   const syntax = syntaxOf(v);
   for (const token of SYNTAX_TOKENS) root.style.setProperty(`--syntax-${token}`, syntax[token]);
+
+  const roles = rolesOf(v, isDarkMode ? GITSUNE_ROLES.dark : GITSUNE_ROLES.light);
+  for (const token of ROLE_TOKENS) root.style.setProperty(`--${token}`, roles[token]);
+
+  // The lanes, for the interface outside the graph (`--lane-01`...): the graph reads the theme.
+  v.lanes.forEach((color, index) =>
+    root.style.setProperty(`--lane-${String(index + 1).padStart(2, "0")}`, color),
+  );
+  root.style.setProperty("--lane-anonymous", v.anonymous);
 
   // Fonts and size: left to the defaults of the application when the theme does not set them.
   const fonts = themeToApply.fonts;

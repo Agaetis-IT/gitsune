@@ -308,8 +308,8 @@ const decidedCount = computed(() => blocks.value.length - unresolved.value);
             class="rounded-full border px-2 py-0.5 text-xs tabular-nums"
             :class="
               unresolved > 0
-                ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                ? 'border-status-modified/40 bg-status-modified/10 text-status-modified'
+                : 'border-status-added/40 bg-status-added/10 text-status-added'
             "
           >
             {{ unresolved > 0 ? `${unresolved} of ${blocks.length} left` : "all decided" }}
@@ -405,12 +405,12 @@ const decidedCount = computed(() => blocks.value.length - unresolved.value);
         <div class="min-h-0 flex-1 overflow-y-auto">
           <div class="bg-background sticky top-0 z-10 grid grid-cols-2 divide-x border-b text-xs">
             <div class="flex items-center gap-2 px-3 py-1.5">
-              <span class="size-2 shrink-0 rounded-full bg-sky-500" />
+              <span class="size-2 shrink-0 rounded-full bg-status-renamed" />
               <strong class="truncate">{{ oursName }}</strong>
               <span class="text-muted-foreground">Ours</span>
             </div>
             <div class="flex items-center gap-2 px-3 py-1.5">
-              <span class="size-2 shrink-0 rounded-full bg-violet-500" />
+              <span class="size-2 shrink-0 rounded-full bg-lane-05" />
               <strong class="truncate">{{ theirsName }}</strong>
               <span class="text-muted-foreground">Theirs</span>
             </div>
@@ -444,10 +444,10 @@ const decidedCount = computed(() => blocks.value.length - unresolved.value);
                   :class="[
                     sidesOf(choices[segment.id] ?? null)[side]
                       ? side === 'ours'
-                        ? 'bg-sky-500/15'
-                        : 'bg-violet-500/15'
+                        ? 'bg-status-renamed/15'
+                        : 'bg-lane-05/15'
                       : (choices[segment.id] ?? null) === null
-                        ? 'bg-amber-500/10'
+                        ? 'bg-status-modified/10'
                         : 'opacity-50',
                     blocks[current]?.id === segment.id ? 'ring-primary ring-2 ring-inset' : '',
                   ]"

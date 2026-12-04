@@ -4,6 +4,8 @@ import { useGeneralSettings } from "@/composables/useGeneralSettings";
 import { usePlatform } from "@/composables/usePlatform";
 import { useWorkspace } from "@/composables/useWorkspace";
 import { isTauri, tauriBackend } from "@/lib/backend";
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
 import "./assets/main.css";
 
 async function start() {

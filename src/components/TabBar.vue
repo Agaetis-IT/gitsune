@@ -171,7 +171,7 @@ async function onKeydown(id: string, index: number, event: KeyboardEvent) {
             data-fetch-error
             aria-label="The last automatic fetch failed: show why"
             :aria-expanded="fetchError?.id === entry.id"
-            class="hover:bg-accent hover:text-foreground shrink-0 rounded p-0.5 text-amber-600 dark:text-amber-500"
+            class="hover:bg-accent hover:text-foreground shrink-0 rounded p-0.5 text-status-modified"
             @click.stop="toggleFetchError(entry.id, entry.autoFetchError, $event)"
             @keydown.enter.stop.prevent="toggleFetchError(entry.id, entry.autoFetchError, $event)"
             @keydown.space.stop.prevent="toggleFetchError(entry.id, entry.autoFetchError, $event)"
@@ -203,7 +203,7 @@ async function onKeydown(id: string, index: number, event: KeyboardEvent) {
       ref="fetchErrorBox"
       role="dialog"
       aria-label="Automatic fetch failed"
-      class="bg-popover text-popover-foreground fixed z-50 w-80 space-y-2 rounded-md border p-3 text-sm shadow-md"
+      class="bg-popover text-popover-foreground fixed z-50 w-80 space-y-2 rounded-md border p-3 text-sm shadow-popover"
       :style="{ left: `${fetchError.x}px`, top: `${fetchError.y}px` }"
     >
       <p class="font-medium">The last automatic fetch failed</p>

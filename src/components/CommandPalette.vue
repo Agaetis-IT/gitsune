@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
-import { formatAccelerator, type PaletteEntry, rankEntries } from "@/lib/commandPalette";
+import { acceleratorKeys, type PaletteEntry, rankEntries } from "@/lib/commandPalette";
+import { Kbd } from "@/components/ui/kbd";
 
 const props = defineProps<{
   entries: PaletteEntry[];
@@ -53,7 +54,7 @@ function onKeydown(event: KeyboardEvent) {
     @pointerdown.self="emit('close')"
   >
     <div
-      class="bg-popover text-popover-foreground w-[34rem] max-w-[92vw] overflow-hidden rounded-lg border shadow-xl"
+      class="bg-popover text-popover-foreground w-[34rem] max-w-[92vw] overflow-hidden rounded-lg border shadow-popover"
       role="dialog"
       aria-label="Command palette"
       @keydown="onKeydown"
@@ -82,9 +83,9 @@ function onKeydown(event: KeyboardEvent) {
           @click="emit('run', entry.id)"
         >
           <span class="min-w-0 flex-1 truncate">{{ entry.path }}</span>
-          <kbd v-if="entry.accelerator" class="text-muted-foreground shrink-0 text-xs">
-            {{ formatAccelerator(entry.accelerator, mac) }}
-          </kbd>
+          <span v-if="entry.accelerator" class="flex shrink-0 gap-0.5">
+            <Kbd v-for="key in acceleratorKeys(entry.accelerator, mac)" :key="key">{{ key }}</Kbd>
+          </span>
         </li>
         <li v-if="results.length === 0" class="text-muted-foreground px-2 py-3 text-sm">
           No command matches “{{ query }}”.

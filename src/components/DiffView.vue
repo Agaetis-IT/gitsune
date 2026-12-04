@@ -225,13 +225,13 @@ onMounted(() => document.addEventListener("keydown", onKeydown));
 onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 
 const lineClass = {
-  add: "bg-emerald-500/15",
-  delete: "bg-rose-500/15",
+  add: "bg-status-added/15",
+  delete: "bg-status-deleted/15",
   context: "",
 } as const;
 const gutterClass = {
-  add: "bg-emerald-500/25",
-  delete: "bg-rose-500/25",
+  add: "bg-status-added/25",
+  delete: "bg-status-deleted/25",
   context: "bg-muted/40",
 } as const;
 const marker = { add: "+", delete: "-", context: " " } as const;
@@ -256,8 +256,8 @@ const marker = { add: "+", delete: "-", context: " " } as const;
           {{ STATUS_LABEL[file.status] }}
           <template v-if="diff && !diff.binary && !diff.tooLarge">
             ·
-            <span class="text-emerald-600 dark:text-emerald-400">+{{ diff.additions }}</span>
-            <span class="text-rose-600 dark:text-rose-400"> −{{ diff.deletions }}</span>
+            <span class="text-status-added">+{{ diff.additions }}</span>
+            <span class="text-status-deleted"> −{{ diff.deletions }}</span>
           </template>
         </p>
       </div>

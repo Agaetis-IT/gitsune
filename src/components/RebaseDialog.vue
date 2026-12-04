@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { type RepoTab, useWorkspace } from "@/composables/useWorkspace";
 import type { TodoAction } from "@/lib/api";
 import {
@@ -216,19 +217,19 @@ function submit() {
 /** Colors of the action pills; drop and the folds stand out, pick stays quiet. */
 const PILL: Record<TodoAction, string> = {
   pick: "text-muted-foreground border-border",
-  reword: "text-sky-600 border-sky-500/40 bg-sky-500/10 dark:text-sky-400",
-  edit: "text-amber-600 border-amber-500/40 bg-amber-500/10 dark:text-amber-400",
-  squash: "text-purple-600 border-purple-500/40 bg-purple-500/10 dark:text-purple-400",
-  fixup: "text-teal-600 border-teal-500/40 bg-teal-500/10 dark:text-teal-400",
-  drop: "text-red-600 border-red-500/40 bg-red-500/10 dark:text-red-400",
+  reword: "text-status-renamed border-status-renamed/40 bg-status-renamed/10",
+  edit: "text-status-modified border-status-modified/40 bg-status-modified/10",
+  squash: "text-lane-05 border-lane-05/40 bg-lane-05/10",
+  fixup: "text-lane-08 border-lane-08/40 bg-lane-08/10",
+  drop: "text-destructive border-destructive/40 bg-destructive/10",
 };
 const DOT: Record<TodoAction, string> = {
   pick: "bg-muted-foreground",
-  reword: "bg-sky-500",
-  edit: "bg-amber-500",
-  squash: "bg-purple-500",
-  fixup: "bg-teal-500",
-  drop: "bg-red-500",
+  reword: "bg-status-renamed",
+  edit: "bg-status-modified",
+  squash: "bg-lane-05",
+  fixup: "bg-lane-08",
+  drop: "bg-destructive",
 };
 const label = (action: TodoAction) => ACTIONS.find((a) => a.action === action)?.label ?? action;
 const KEY_OF = Object.fromEntries(Object.entries(KEYS).map(([key, action]) => [action, key]));
@@ -333,7 +334,7 @@ const KEY_OF = Object.fromEntries(Object.entries(KEYS).map(([key, action]) => [a
                 <div
                   v-if="menuFor === index"
                   role="menu"
-                  class="bg-popover text-popover-foreground absolute left-0 z-20 w-[26rem] rounded-lg border p-1 shadow-lg"
+                  class="bg-popover text-popover-foreground absolute left-0 z-20 w-[26rem] rounded-lg border p-1 shadow-popover"
                   :class="k >= 3 && rows.length > 4 ? 'bottom-full mb-1' : 'top-full mt-1'"
                   @keydown="onMenuKeydown(index, $event)"
                 >
@@ -349,9 +350,7 @@ const KEY_OF = Object.fromEntries(Object.entries(KEYS).map(([key, action]) => [a
                     <span class="size-2.5 rounded-full" :class="DOT[a.action]" />
                     <span :class="{ 'font-semibold': row.action === a.action }">{{ a.label }}</span>
                     <span class="text-muted-foreground truncate text-xs">{{ a.help }}</span>
-                    <kbd class="text-muted-foreground rounded border px-1 text-[10px] uppercase">{{
-                      KEY_OF[a.action]
-                    }}</kbd>
+                    <Kbd class="uppercase">{{ KEY_OF[a.action] }}</Kbd>
                   </button>
                 </div>
               </div>
@@ -388,7 +387,7 @@ const KEY_OF = Object.fromEntries(Object.entries(KEYS).map(([key, action]) => [a
                     <button
                       v-else
                       type="button"
-                      class="text-xs text-purple-600 hover:underline dark:text-purple-400"
+                      class="text-brand text-xs hover:underline"
                       @click="showMessage(row.id)"
                     >
                       Write a combined message

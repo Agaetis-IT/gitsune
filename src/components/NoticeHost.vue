@@ -20,7 +20,7 @@ async function run(id: number, action: () => void | Promise<void>) {
     <div
       v-for="notice in notices"
       :key="notice.id"
-      class="bg-popover text-popover-foreground pointer-events-auto flex w-full items-start gap-2 rounded-md border p-3 text-sm shadow-md"
+      class="bg-popover text-popover-foreground pointer-events-auto flex w-full items-start gap-2 rounded-md border p-3 text-sm shadow-popover"
       :class="{ 'border-destructive/60': notice.kind === 'error' }"
       :role="notice.kind === 'error' ? 'alert' : 'status'"
     >

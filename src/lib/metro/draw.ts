@@ -4,14 +4,34 @@ import type { PrBadge } from "../prStatus";
 import { drawIcon, type IconName } from "./icons";
 import { colX, type Density, type Metrics, rowCenterY, rowTop, unscaleMetrics } from "./metrics";
 import { contrastText, laneColor, type Palette } from "./palette";
+import { contrastRatio } from "@/lib/theme/types";
 import { initialsOf, isDarkBackground, personColor, personKey } from "./people";
 import { groupRefs, type RefGroup } from "./refGroups";
 
 export interface Theme {
+  /** The ground of the graph (the `card` color of the theme). */
   background: string;
   foreground: string;
   muted: string;
+  /** What is yours, now: the selected row and the ring of the HEAD label. */
+  brand: string;
+  /** The ground of the selected row. */
+  brandSubtle: string;
+  /** For the search matches. */
+  highlight: string;
   palette: Palette;
+  /** Values of CSS variables a color may name (`var(--status-added)`), see `resolveColor`. */
+  vars?: Readonly<Record<string, string>>;
+}
+
+/** The text color of the labels of the dark theme (the `night` of the brand). */
+const NIGHT = "#12162e";
+
+/** A color the canvas can draw with: a `var(--name)` is looked up in the theme. */
+export function resolveColor(color: string, theme: Theme): string {
+  const match = /^var\((--[\w-]+)\)$/.exec(color);
+  if (!match) return color;
+  return theme.vars?.[match[1]] ?? theme.foreground;
 }
 
 export interface DrawInput {
@@ -107,9 +127,8 @@ const FADED_LANE = 0.18;
 /** Lines while an author is in focus. */
 const FOCUS_LANE = 0.45;
 const FADED_TEXT = 0.35;
-const MATCH_TINT = "#facc15";
 
-const FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+const FONT = "'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif";
 const dateFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   month: "short",
@@ -181,11 +200,9 @@ function drawWipRow(input: DrawInput, wip: WipRow): void {
   ctx.fillStyle = theme.background;
   ctx.fillRect(0, 0, width, height);
   if (wip.selected) {
-    ctx.globalAlpha = 0.1;
-    ctx.fillStyle = theme.foreground;
+    ctx.fillStyle = theme.brandSubtle;
     ctx.fillRect(0, 0, width, height);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = theme.foreground;
+    ctx.fillStyle = theme.brand;
     ctx.fillRect(0, 0, 3, height);
   }
   ctx.globalAlpha = 0.25;
@@ -251,13 +268,21 @@ function drawBands(input: DrawInput, range: Range): void {
   for (let row = range.first; row <= range.last; row++) {
     if (!input.matchRows.has(row)) continue;
     ctx.globalAlpha = 0.16;
-    ctx.fillStyle = MATCH_TINT;
+    ctx.fillStyle = theme.highlight;
     ctx.fillRect(0, rowTop(row, m) - scrollTop, width, m.rowH);
     ctx.globalAlpha = 1;
   }
   band(input.hoverRow, 0.05);
-  band(input.selectedRow, 0.1);
   band(input.compareRow ?? null, 0.1);
+  // The selected row: the brand's subtle ground (its bar is drawn after the one of HEAD).
+  if (
+    input.selectedRow !== null &&
+    input.selectedRow >= range.first &&
+    input.selectedRow <= range.last
+  ) {
+    ctx.fillStyle = theme.brandSubtle;
+    ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, width, m.rowH);
+  }
 
   // Where the user is: a tinted row with a bar in the color of its branch.
   if (input.headRow !== null && input.headRow >= range.first && input.headRow <= range.last) {
@@ -278,9 +303,7 @@ function drawBands(input: DrawInput, range: Range): void {
     input.selectedRow >= range.first &&
     input.selectedRow <= range.last
   ) {
-    const row = input.getRow(input.selectedRow);
-    const lane = row ? input.meta.lanes[row.lane] : undefined;
-    ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
+    ctx.fillStyle = theme.brand;
     ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, 3, m.rowH);
   }
 
@@ -684,14 +707,32 @@ function drawPill(
   ctx.roundRect(x, top, layout.width, height, height / 2);
   let ink: string;
   if (group.local) {
-    ctx.fillStyle = color;
-    ctx.fill();
+    if (isDarkBackground(theme.background)) {
+      // Dark: a plain label in the color of the lane, with night text when it reads.
+      ctx.fillStyle = color;
+      ctx.fill();
+      ink = contrastRatio(color, NIGHT) >= 4.5 ? NIGHT : contrastText(color);
+    } else {
+      // Light: some lanes carry neither white nor dark text, so a tint with a full outline.
+      ctx.fillStyle = theme.background;
+      ctx.fill();
+      ctx.globalAlpha = 0.14;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      ink = theme.foreground;
+    }
     if (group.isHead) {
+      // HEAD: a brand ring outside the label.
+      ctx.beginPath();
+      ctx.roundRect(x - 2, top - 2, layout.width + 4, height + 4, height / 2 + 2);
       ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.foreground;
+      ctx.strokeStyle = theme.brand;
       ctx.stroke();
     }
-    ink = contrastText(color);
   } else if (group.tag || group.stash) {
     ctx.lineWidth = 1;
     ctx.strokeStyle = theme.muted;
@@ -724,7 +765,7 @@ function drawPill(
     ctx.arc(cx, y, 7, 0, Math.PI * 2);
     ctx.fillStyle = theme.background;
     ctx.fill();
-    drawIcon(ctx, layout.badge.icon, cx, y, 10, layout.badge.color);
+    drawIcon(ctx, layout.badge.icon, cx, y, 10, resolveColor(layout.badge.color, theme));
   }
 }
 

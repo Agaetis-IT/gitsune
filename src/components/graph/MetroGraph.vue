@@ -182,16 +182,31 @@ const cache = new RowCache({
 
 const appTheme = useTheme();
 
+/** The CSS variables the colors of the pull request badges name. */
+const PR_VARS = [
+  "--destructive",
+  "--status-modified",
+  "--status-added",
+  "--status-renamed",
+  "--muted-foreground",
+];
+
 function readTheme(): Theme {
   const root = document.documentElement;
   const style = getComputedStyle(root);
   const dark = root.classList.contains("dark");
   const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  const vars: Record<string, string> = {};
+  for (const name of PR_VARS) vars[name] = read(name, "");
   return {
-    background: read("--background", dark ? "#0d0d0d" : "#ffffff"),
-    foreground: read("--foreground", dark ? "#fafafa" : "#171717"),
-    muted: read("--muted-foreground", dark ? "#a3a3a3" : "#737373"),
+    background: read("--card", dark ? "#151933" : "#ffffff"),
+    foreground: read("--foreground", dark ? "#f6f1e9" : "#12162e"),
+    muted: read("--muted-foreground", dark ? "#a2a6c2" : "#5b5f7a"),
+    brand: read("--brand", dark ? "#ff6a55" : "#c4392a"),
+    brandSubtle: read("--brand-subtle", dark ? "#3a1f2a" : "#fbe6df"),
+    highlight: read("--status-modified", dark ? "#ffc247" : "#946500"),
     palette: appTheme.palette.value,
+    vars,
   };
 }
 let theme = readTheme();
@@ -595,6 +610,8 @@ onMounted(() => {
     scheduleDraw();
   });
   resizeObserver.observe(el);
+  // The canvas draws with the interface font: once it has loaded, draw again with it.
+  void document.fonts?.ready.then(() => scheduleDraw());
   el.addEventListener("gesturestart", onPinchStart);
   el.addEventListener("gesturechange", onPinch);
   el.addEventListener("gestureend", onPinchEnd);
@@ -757,7 +774,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 <template>
   <div class="relative flex h-full w-full flex-col overflow-hidden">
     <div
-      class="text-muted-foreground bg-background relative shrink-0 border-b text-[10px] font-medium tracking-wide uppercase select-none"
+      class="text-muted-foreground bg-muted relative shrink-0 border-b text-[11px] font-semibold tracking-[0.06em] uppercase select-none"
       :style="{ height: `${HEADER_H}px` }"
     >
       <span class="absolute top-0 flex h-full items-center pl-2" :style="{ left: '0px' }">
@@ -808,7 +825,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
     </div>
 
     <div
-      class="bg-popover/95 text-popover-foreground absolute right-3 bottom-2 z-10 flex items-center gap-0.5 rounded-full border px-1 py-0.5 text-[11px] shadow-sm backdrop-blur"
+      class="bg-popover/95 text-popover-foreground absolute right-3 bottom-2 z-10 flex items-center gap-0.5 rounded-full border px-1 py-0.5 text-[11px] shadow-popover backdrop-blur"
       role="group"
       aria-label="Zoom"
       @pointerdown.stop
@@ -860,7 +877,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 
     <div
       v-if="tooltip"
-      class="bg-popover text-popover-foreground pointer-events-none absolute z-10 w-72 rounded-md border p-2.5 text-xs shadow-md"
+      class="bg-popover text-popover-foreground pointer-events-none absolute z-10 w-72 rounded-md border p-2.5 text-xs shadow-popover"
       :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }"
     >
       <p class="mb-1 text-sm leading-snug font-medium break-words">{{ tooltip.row.summary }}</p>

@@ -58,7 +58,7 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     role="menu"
-    class="bg-popover text-popover-foreground fixed z-50 w-64 overflow-y-auto rounded-md border p-1 text-sm shadow-md"
+    class="bg-popover text-popover-foreground fixed z-50 w-64 overflow-y-auto rounded-md border p-1 text-sm shadow-popover"
     :style="position"
     @contextmenu.prevent
   >

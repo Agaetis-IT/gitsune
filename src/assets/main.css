@@ -5,8 +5,36 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-heading: var(--font-sans);
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-night: var(--night);
+  --color-mask: var(--mask);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-subtle: var(--brand-subtle);
+  --color-status-added: var(--status-added);
+  --color-status-modified: var(--status-modified);
+  --color-status-deleted: var(--status-deleted);
+  --color-status-renamed: var(--status-renamed);
+  --color-ref-local: var(--ref-local);
+  --color-ref-remote: var(--ref-remote);
+  --color-lane-01: var(--lane-01);
+  --color-lane-02: var(--lane-02);
+  --color-lane-03: var(--lane-03);
+  --color-lane-04: var(--lane-04);
+  --color-lane-05: var(--lane-05);
+  --color-lane-06: var(--lane-06);
+  --color-lane-07: var(--lane-07);
+  --color-lane-08: var(--lane-08);
+  --color-lane-09: var(--lane-09);
+  --color-lane-10: var(--lane-10);
+  --color-lane-11: var(--lane-11);
+  --color-lane-12: var(--lane-12);
+  --color-lane-anonymous: var(--lane-anonymous);
+  --color-overlay: var(--overlay);
+  --shadow-popover: var(--elevation-popover);
+  --shadow-dialog: var(--elevation-dialog);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -47,73 +75,119 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/*
+ * The Gitsune theme (Kami light, Yoru dark), the values used before a theme is applied. The theme
+ * the user picks sets the same variables on the root element (see `useTheme.ts`).
+ */
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --radius: 0.625rem;
+  /* Brand colors: the logo and visuals only, the same in every theme. */
+  --night: #12162e;
+  --ink: #1b1f3b;
+  --mask: #f6f1e9;
+  --vermilion: #e8423f;
+  --background: #fbf8f3;
+  --foreground: #12162e;
+  --card: #ffffff;
+  --card-foreground: var(--foreground);
+  --popover: #ffffff;
+  --popover-foreground: var(--foreground);
+  --primary: #12162e;
+  --primary-foreground: #ffffff;
+  --secondary: #f1ebe1;
+  --secondary-foreground: var(--foreground);
+  --muted: #f1ebe1;
+  --muted-foreground: #5b5f7a;
+  --accent: #ece5d9;
+  --accent-foreground: var(--foreground);
+  --destructive: #b3133c;
+  --border: #e3dccf;
+  --input: #d6cebf;
+  --ring: var(--brand);
+  --brand: #c4392a;
+  --brand-foreground: #ffffff;
+  --brand-subtle: #fbe6df;
+  --status-added: #0e7a52;
+  --status-modified: #946500;
+  --status-deleted: var(--destructive);
+  --status-renamed: #0a76a3;
+  --ref-local: #c96a0c;
+  --ref-remote: #11895c;
+  --lane-01: #b07d00;
+  --lane-02: #d6336c;
+  --lane-03: #0a87b8;
+  --lane-04: #11895c;
+  --lane-05: #8a4ddb;
+  --lane-06: #d4402c;
+  --lane-07: #4757d6;
+  --lane-08: #0f8a7f;
+  --lane-09: #5f8c17;
+  --lane-10: #c96a0c;
+  --lane-11: #a8439b;
+  --lane-12: #8c6a4a;
+  --lane-anonymous: #7d8096;
+  --elevation-popover: 0 4px 16px rgb(18 22 46 / 0.12), 0 1px 3px rgb(18 22 46 / 0.08);
+  --elevation-dialog: 0 16px 48px rgb(18 22 46 / 0.2), 0 2px 6px rgb(18 22 46 / 0.1);
+  --overlay: rgb(18 22 46 / 0.45);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--card-foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --background: #0e1126;
+  --foreground: #f6f1e9;
+  --card: #151933;
+  --card-foreground: var(--foreground);
+  --popover: #1a1e3c;
+  --popover-foreground: var(--foreground);
+  --primary: #f6f1e9;
+  --primary-foreground: #12162e;
+  --secondary: #222746;
+  --secondary-foreground: var(--foreground);
+  --muted: #1e2341;
+  --muted-foreground: #a2a6c2;
+  --accent: #262b4d;
+  --accent-foreground: var(--foreground);
+  --destructive: #ff7088;
+  --border: #2a2f52;
+  --input: #343a60;
+  --ring: var(--brand);
+  --brand: #ff6a55;
+  --brand-foreground: #12162e;
+  --brand-subtle: #3a1f2a;
+  --status-added: #3ddc97;
+  --status-modified: #ffc247;
+  --status-deleted: var(--destructive);
+  --status-renamed: #4cc9f0;
+  --ref-local: #ff9f43;
+  --ref-remote: #3ddc97;
+  --lane-01: #ffc247;
+  --lane-02: #ff6b9d;
+  --lane-03: #4cc9f0;
+  --lane-04: #3ddc97;
+  --lane-05: #b57bff;
+  --lane-06: #ff7a5c;
+  --lane-07: #7c8cff;
+  --lane-08: #2ec4b6;
+  --lane-09: #a3d95b;
+  --lane-10: #ff9f43;
+  --lane-11: #e07ad9;
+  --lane-12: #c9a27a;
+  --lane-anonymous: #6f7494;
+  --elevation-popover: 0 4px 16px rgb(0 0 0 / 0.4), 0 1px 3px rgb(0 0 0 / 0.3);
+  --elevation-dialog: 0 16px 48px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
+  --overlay: rgb(5 7 20 / 0.6);
 }
 
 /*
@@ -218,8 +292,24 @@ html {
   overscroll-behavior: none;
 }
 body {
-  font-family: var(--app-font-ui, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
+  font-family: var(
+    --app-font-ui,
+    "Geist Variable",
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif
+  );
 }
 .font-mono {
-  font-family: var(--app-font-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(
+    --app-font-code,
+    "Geist Mono Variable",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace
+  );
 }

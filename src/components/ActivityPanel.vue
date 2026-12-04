@@ -34,7 +34,7 @@ async function copy(id: number, command: string) {
 
 <template>
   <aside
-    class="bg-background absolute top-0 right-0 z-40 flex h-full w-[28rem] max-w-full flex-col border-l shadow-lg"
+    class="bg-background absolute top-0 right-0 z-40 flex h-full w-[28rem] max-w-full flex-col border-l shadow-dialog"
     aria-label="Activity log"
   >
     <header class="flex items-center gap-2 border-b px-3 py-2">
@@ -67,7 +67,7 @@ async function copy(id: number, command: string) {
         <div class="flex items-start gap-2 px-3 py-2">
           <span
             class="mt-1.5 size-2 shrink-0 rounded-full"
-            :class="entry.ok ? 'bg-emerald-500' : 'bg-rose-500'"
+            :class="entry.ok ? 'bg-status-added' : 'bg-destructive'"
             :title="entry.ok ? 'succeeded' : `failed (exit code ${entry.exitCode})`"
           />
           <button class="min-w-0 flex-1 text-left" @click="toggle(entry.id)">
