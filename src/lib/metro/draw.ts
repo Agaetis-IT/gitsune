@@ -410,14 +410,18 @@ function drawBands(input: DrawInput, range: Range): void {
   }
   band(input.hoverRow, 0.05);
   band(input.compareRow ?? null, 0.1);
-  // The selected row: the brand's subtle ground (its bar is drawn after the one of HEAD).
+  // The selected row: a ground in the color of its branch (its bar is drawn after the one of HEAD).
   if (
     input.selectedRow !== null &&
     input.selectedRow >= range.first &&
     input.selectedRow <= range.last
   ) {
-    ctx.fillStyle = theme.brandSubtle;
+    const row = input.getRow(input.selectedRow);
+    const lane = row ? input.meta.lanes[row.lane] : undefined;
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
     ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, width, m.rowH);
+    ctx.globalAlpha = 1;
   }
 
   // Where the user is: a tinted row with a bar in the color of its branch.
