@@ -541,6 +541,8 @@ function goToHead() {
 
 // The graph goes to HEAD when a repository is opened and whenever HEAD moves (a checkout, a
 // commit, a pull, a rebase); a refresh that only adds commits elsewhere leaves the view alone.
+// HEAD is selected too, unless the working tree is: a commit or an undo made from its panel keeps
+// it, whenever the refresh that moves HEAD arrives.
 const centeredOn = new Map<string, string>();
 watch(
   () => [activeId.value, headRef.value?.target ?? null, headRow.value] as const,
@@ -550,7 +552,7 @@ watch(
     centeredOn.set(id, target);
     await nextTick();
     // HEAD has its own animation when it moves: no glide nor wave here.
-    graph.value?.focusRow(row, { animate: false });
+    graph.value?.focusRow(row, { animate: false, select: !active.value?.wip });
   },
   { flush: "post" },
 );
