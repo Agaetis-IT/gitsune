@@ -13,7 +13,7 @@ export interface Theme {
   background: string;
   foreground: string;
   muted: string;
-  /** What is yours, now: the selected row and the ring of the HEAD label. */
+  /** What is yours, now: the selected working tree row. */
   brand: string;
   /** The ground of the selected row. */
   brandSubtle: string;
@@ -81,6 +81,22 @@ export interface DrawInput {
   prBadges?: ReadonlyMap<string, PrBadge>;
   /** Receives the position of every ref label drawn (for right-click hit testing). */
   pills?: PillRect[];
+  /**
+   * Receives the "you are here" dot of the HEAD label, which is then left for the caller to
+   * draw (animated, over the canvas). Without it the dot is drawn on the canvas.
+   */
+  heads?: HeadMarker[];
+}
+
+/** The "you are here" dot of the HEAD label (screen position), and the line to its station. */
+export interface HeadMarker {
+  x: number;
+  y: number;
+  color: string;
+  /** Opacity of the row (it fades with a highlight). */
+  alpha: number;
+  /** The line from the labels to the station; `null` when there is none in view. */
+  rail: { from: number; to: number } | null;
 }
 
 /** Whether a commit is in full: on the highlighted lane and by the focused author. */
@@ -155,11 +171,18 @@ export function draw(screen: DrawInput): void {
           topInset: screen.topInset / zoom,
           metrics: unscaleMetrics(screen.metrics, zoom),
           pills: screen.pills ? [] : undefined,
+          heads: screen.heads ? [] : undefined,
         };
   paint(input, zoom);
   if (zoom !== 1 && screen.pills && input.pills) {
     for (const p of input.pills) {
       screen.pills.push({ ...p, x: p.x * zoom, y: p.y * zoom, w: p.w * zoom, h: p.h * zoom });
+    }
+  }
+  if (zoom !== 1 && screen.heads && input.heads) {
+    for (const h of input.heads) {
+      const rail = h.rail && { from: h.rail.from * zoom, to: h.rail.to * zoom };
+      screen.heads.push({ ...h, x: h.x * zoom, y: h.y * zoom, rail });
     }
   }
 }
@@ -303,7 +326,10 @@ function drawBands(input: DrawInput, range: Range): void {
     input.selectedRow >= range.first &&
     input.selectedRow <= range.last
   ) {
-    ctx.fillStyle = theme.brand;
+    // The bar takes the color of the branch of the row, so it never clashes with the lanes.
+    const row = input.getRow(input.selectedRow);
+    const lane = row ? input.meta.lanes[row.lane] : undefined;
+    ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
     ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, 3, m.rowH);
   }
 
@@ -582,11 +608,24 @@ function drawRefs(input: DrawInput, range: Range): void {
     const room = columnW - left - 8;
     let x = left;
     let shown = 0;
+    let head: HeadMarker | null = null;
     for (const group of groups) {
       const hidden = groups.length - shown;
       const reserve = hidden > 1 ? 34 : 0;
-      const label = pillLayout(ctx, group, room - (x - left) - reserve, input);
-      if (shown > 0 && label.width > room - (x - left) - reserve) break;
+      // HEAD: a "you are here" dot in the color of the lane, ahead of its label.
+      const dot = group.isHead ? HEAD_DOT_W : 0;
+      const label = pillLayout(ctx, group, room - (x + dot - left) - reserve, input);
+      if (shown > 0 && dot + label.width > room - (x - left) - reserve) break;
+      if (group.isHead) {
+        const cx = x + HEAD_DOT_W - 9;
+        if (input.heads) {
+          head = { x: cx, y: y + input.topInset, color, alpha: ctx.globalAlpha, rail: null };
+          input.heads.push(head);
+        } else {
+          drawHeadDot(ctx, cx, y, color);
+        }
+        x += HEAD_DOT_W;
+      }
       drawPill(ctx, group, label, x, y, height, color, input);
       if (label.badge) {
         // Before the label itself, so a click on the badge finds it first.
@@ -645,6 +684,7 @@ function drawRefs(input: DrawInput, range: Range): void {
       ctx.moveTo(x - 2, y);
       ctx.lineTo(toX, y);
       ctx.stroke();
+      if (head) head.rail = { from: x - 2, to: toX };
     }
   }
   ctx.globalAlpha = 1;
@@ -691,6 +731,23 @@ function pillLayout(
   return { text, width: fixed + ctx.measureText(text).width, icons, badge };
 }
 
+/** Room taken by the dot ahead of the HEAD label. */
+const HEAD_DOT_W = 14;
+
+/** The "you are here" dot: a solid core in a soft halo of the same color. */
+function drawHeadDot(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string): void {
+  const alpha = ctx.globalAlpha;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha * 0.3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawPill(
   ctx: CanvasRenderingContext2D,
   group: RefGroup,
@@ -724,14 +781,6 @@ function drawPill(
       ctx.strokeStyle = color;
       ctx.stroke();
       ink = theme.foreground;
-    }
-    if (group.isHead) {
-      // HEAD: a brand ring outside the label.
-      ctx.beginPath();
-      ctx.roundRect(x - 2, top - 2, layout.width + 4, height + 4, height / 2 + 2);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.brand;
-      ctx.stroke();
     }
   } else if (group.tag || group.stash) {
     ctx.lineWidth = 1;
