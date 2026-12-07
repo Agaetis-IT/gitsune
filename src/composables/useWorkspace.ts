@@ -337,6 +337,8 @@ export interface RepoTab {
   speedChecks: number;
   /** The tip of the branch before a rebase that is still going on, for Undo once it ends. */
   rebaseBefore: string | null;
+  /** The merge commit the user just made, so the graph can show the branch running into it. */
+  lastMerge: string | null;
   /** The conflict resolver is open on this file (`""` before a file is chosen); `null` if closed. */
   resolverPath: string | null;
 }
@@ -1716,6 +1718,7 @@ export function createWorkspace(
         notify("info", `Fast-forwarded to ${target}.`, undo);
         break;
       case "merged":
+        tab.lastMerge = result.after;
         notify("info", `Merged ${target}.`, undo);
         break;
       case "squashed":
@@ -2095,6 +2098,7 @@ export function createWorkspace(
         stashes: [],
         resolverPath: null,
         rebaseBefore: null,
+        lastMerge: null,
         speedChecks: 0,
       });
       placeTab(tab, from);
