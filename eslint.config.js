@@ -5,7 +5,17 @@ import pluginVue from "eslint-plugin-vue";
 import prettier from "eslint-config-prettier";
 
 export default tseslint.config(
-  { ignores: ["dist", "src-tauri", "src/components/ui", "node_modules", "src/vite-env.d.ts"] },
+  {
+    ignores: [
+      "dist",
+      "test-results",
+      "playwright-report",
+      "src-tauri",
+      "src/components/ui",
+      "node_modules",
+      "src/vite-env.d.ts",
+    ],
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   ...pluginVue.configs["flat/recommended"],

@@ -13,7 +13,6 @@ import {
 } from "@/lib/metro/draw";
 import { isOnStation, laneAt, laneVerticalRange, rowAtY } from "@/lib/metro/geometry";
 import {
-  clampZoom,
   colX,
   type Density,
   graphContentWidth,
@@ -28,13 +27,16 @@ import { useTheme } from "@/composables/useTheme";
 import { laneColor } from "@/lib/metro/palette";
 import { type FetchPage, RowCache } from "@/lib/metro/rowCache";
 import {
-  animate,
   easeInOutCubic,
   easeOutCubic,
   movedRemoteRefs,
   prefersReducedMotion,
   rowsAddedAbove,
 } from "@/lib/metro/motion";
+import { useCanvasEffects } from "./useCanvasEffects";
+import { useColumnResize } from "./useColumnResize";
+import { useGraphZoom, ZOOM_STEP } from "./useGraphZoom";
+import { HEAD_BAR_W, useHeadMarker } from "./useHeadMarker";
 
 /** What was right-clicked in the graph. */
 export type GraphContextTarget =
@@ -186,18 +188,10 @@ let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 let reportedTop: { id: string; offset: number } | null = null;
 /** Ref labels as last drawn, for right-click hit testing. */
 let lastPills: PillRect[] = [];
-/** The "you are here" dot of the HEAD label as last drawn, animated over the canvas. */
-const headMarker = ref<HeadMarker | null>(null);
-/** Width of the bar at the start of the HEAD row (in unzoomed pixels): the waves stay off it. */
-const HEAD_BAR_W = 5;
-/** How long the animation after a change of HEAD runs (two waves of 2.2 s). */
-const HEAD_CHANGE_MS = 4400;
-/** Bumped when HEAD changes, to start the animation of the change again. */
-const headChange = ref(0);
-let headChangeTimer: ReturnType<typeof setTimeout> | undefined;
-const headState = computed(() => {
-  if (headChange.value > 0) return "change";
-  return hoverRow.value !== null && hoverRow.value === props.headRow ? "hover" : "idle";
+const { headMarker, headChange, headState, setHeadMarker } = useHeadMarker({
+  hoverRow,
+  headRow: () => props.headRow,
+  refs: () => props.meta.refs,
 });
 
 // ---- Animations over the canvas (the canvas itself only moves for a short while) ----
@@ -209,66 +203,8 @@ const pillMarks = shallowRef<PillRect[]>([]);
 let slideOffset = 0;
 /** A merged branch being drawn into its merge commit. */
 let reveal: { row: number; progress: number } | null = null;
-/** Animations of the canvas running now, to stop on unmount. */
-const stoppers = new Set<() => void>();
-const timers = new Set<ReturnType<typeof setTimeout>>();
-function later(ms: number, run: () => void) {
-  const timer = setTimeout(() => {
-    timers.delete(timer);
-    run();
-  }, ms);
-  timers.add(timer);
-}
-function run(duration: number, onFrame: (progress: number) => void): Promise<void> {
-  return new Promise((resolve) => {
-    const stop = animate(
-      duration,
-      (progress) => {
-        onFrame(progress);
-        render();
-      },
-      () => {
-        stoppers.delete(stop);
-        resolve();
-      },
-    );
-    stoppers.add(stop);
-  });
-}
-
-let effectId = 0;
-/** Waves sent by a station (new commit, merge, jump), by row. */
-const rings = ref<Array<{ id: number; row: number }>>([]);
-/** A row lit for a moment after a jump. */
-const flashes = ref<Array<{ id: number; row: number }>>([]);
-/** Labels pulsing because a remote branch in them moved, by full name of that branch. */
-const pulses = ref<Array<{ id: number; ref: string }>>([]);
-/** A picture of a label as it was, gliding to where the branch is now. */
-const ghosts = ref<
-  Array<{
-    id: number;
-    url: string;
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-    dx: number;
-    dy: number;
-  }>
->([]);
-/** The lane under the pointer, with a glow running along it once. */
-const glow = ref<{ id: number; lane: number } | null>(null);
-
-function addEffect<T extends { id: number }>(
-  list: { value: T[] },
-  item: Omit<T, "id">,
-  ms: number,
-) {
-  const id = ++effectId;
-  list.value = [...list.value, { ...item, id } as T];
-  later(ms, () => (list.value = list.value.filter((e) => e.id !== id)));
-}
-const ring = (row: number) => addEffect(rings, { row }, 3400);
+const { later, run, nextEffectId, rings, flashes, pulses, ghosts, glow, addEffect, ring } =
+  useCanvasEffects(() => render());
 
 const stationAt = computed(() => new Map(marks.value.stations.map((st) => [st.row, st])));
 /** Top of a row in the layers below the working tree row (follows the scroll). */
@@ -634,34 +570,6 @@ function render() {
   setHeadMarker(heads[0] ?? null);
 }
 
-function setHeadMarker(next: HeadMarker | null) {
-  const now = headMarker.value;
-  const same =
-    now === next ||
-    (now &&
-      next &&
-      now.x === next.x &&
-      now.y === next.y &&
-      now.color === next.color &&
-      now.alpha === next.alpha &&
-      now.rail?.from === next.rail?.from &&
-      now.rail?.to === next.rail?.to);
-  if (!same) headMarker.value = next;
-}
-
-/** The branch HEAD is on and the commit it points at: a change of either is a change of HEAD. */
-const headKey = computed(() => {
-  const head = props.meta.refs.find((ref) => ref.isHead);
-  return head ? `${head.fullName}@${head.target}` : null;
-});
-
-watch(headKey, (next, previous) => {
-  if (next === null || previous === null) return;
-  clearTimeout(headChangeTimer);
-  headChange.value++;
-  headChangeTimer = setTimeout(() => (headChange.value = 0), HEAD_CHANGE_MS);
-});
-
 function onScroll() {
   const el = scroller.value;
   if (!el) return;
@@ -675,7 +583,7 @@ function onScroll() {
   scheduleDraw();
 }
 
-function pointerPosition(event: PointerEvent | MouseEvent) {
+function pointerPosition(event: { clientX: number; clientY: number }) {
   const el = scroller.value;
   if (!el) return null;
   const rect = el.getBoundingClientRect();
@@ -713,7 +621,8 @@ function onPointerMove(event: PointerEvent) {
     const onLane = laneUnder !== null;
     if ((laneUnder?.id ?? null) !== hoveredLane) {
       hoveredLane = laneUnder?.id ?? null;
-      if (laneUnder && !prefersReducedMotion()) glow.value = { id: ++effectId, lane: laneUnder.id };
+      if (laneUnder && !prefersReducedMotion())
+        glow.value = { id: nextEffectId(), lane: laneUnder.id };
     }
     const onMore = lastPills.some(
       (p) =>
@@ -935,53 +844,14 @@ function onKeydown(event: KeyboardEvent) {
   scrollToRow(row);
 }
 
-/** The commit under the pointer when a zoom starts, kept under it while the picture grows. */
-let zoomAnchor: { row: number; y: number } | null = null;
-
-function onWheel(event: WheelEvent) {
-  // Ctrl/Cmd + wheel (or trackpad pinch) zooms the graph, around the pointer.
-  if (!event.ctrlKey && !event.metaKey) return;
-  event.preventDefault();
-  // A wheel click is a big delta, a pinch a small one: both give a smooth change.
-  const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
-  zoomTo(
-    props.zoom * Math.exp(-Math.max(-60, Math.min(60, delta)) * 0.01),
-    pointerPosition(event) ?? undefined,
-  );
-}
-
-/** Sets the zoom, keeping the commit at the middle of the view (or under `at`) in place. */
-function zoomTo(value: number, at?: { x: number; y: number }) {
-  const next = clampZoom(value);
-  if (next === props.zoom) return;
-  const y = at?.y ?? viewH.value / 2;
-  zoomAnchor ??= { row: (y - inset.value + scrollTop) / metrics.value.rowH, y };
-  emit("update:zoom", next);
-}
-
-const ZOOM_STEP = 0.1;
-const zoomPercent = computed(() => Math.round(props.zoom * 100));
-
-// A pinch on a trackpad reaches WebKit (macOS) as gesture events, not as a wheel with Ctrl.
-interface PinchEvent extends Event {
-  scale: number;
-  clientX: number;
-  clientY: number;
-}
-let pinchFrom = 1;
-function onPinchStart(event: Event) {
-  event.preventDefault();
-  pinchFrom = props.zoom;
-}
-function onPinchEnd(event: Event) {
-  event.preventDefault();
-}
-function onPinch(event: Event) {
-  event.preventDefault();
-  const pinch = event as PinchEvent;
-  const point = pointerPosition({ clientX: pinch.clientX, clientY: pinch.clientY } as MouseEvent);
-  zoomTo(pinchFrom * pinch.scale, point ?? undefined);
-}
+const { zoomTo, takeAnchor, onWheel, zoomPercent } = useGraphZoom({
+  zoom: () => props.zoom,
+  scroller,
+  pointerPosition,
+  centerY: () => viewH.value / 2,
+  rowAtY: (y) => (y - inset.value + scrollTop) / metrics.value.rowH,
+  onZoom: (zoom) => emit("update:zoom", zoom),
+});
 
 let resizeObserver: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -999,9 +869,6 @@ onMounted(() => {
   resizeObserver.observe(el);
   // The canvas draws with the interface font: once it has loaded, draw again with it.
   void document.fonts?.ready.then(() => scheduleDraw());
-  el.addEventListener("gesturestart", onPinchStart);
-  el.addEventListener("gesturechange", onPinch);
-  el.addEventListener("gestureend", onPinchEnd);
   if (props.initialScrollTop > 0) {
     el.scrollTop = props.initialScrollTop;
     scrollTop = el.scrollTop;
@@ -1017,17 +884,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  const el = scroller.value;
-  el?.removeEventListener("gesturestart", onPinchStart);
-  el?.removeEventListener("gesturechange", onPinch);
-  el?.removeEventListener("gestureend", onPinchEnd);
   resizeObserver?.disconnect();
   themeObserver?.disconnect();
   if (frame) cancelAnimationFrame(frame);
   clearTimeout(reloadTimer);
-  clearTimeout(headChangeTimer);
-  for (const stop of stoppers) stop();
-  for (const timer of timers) clearTimeout(timer);
 });
 
 // A new graph: forget loaded rows and go back to the top.
@@ -1082,8 +942,7 @@ watch(
   () => [props.density, props.initials, props.zoom] as const,
   async (_, [previousDensity, previousInitials, previousZoom]) => {
     const before = scaleMetrics(metricsFor(previousDensity, previousInitials), previousZoom);
-    const anchor = zoomAnchor;
-    zoomAnchor = null;
+    const anchor = takeAnchor();
     const topRow = scrollTop / before.rowH;
     const oldWidth = graphContentWidth(props.meta.maxCols, before);
     await nextTick();
@@ -1122,48 +981,13 @@ watch(
   scheduleDraw,
 );
 
-type Handle = "refs" | "graph";
-
-/** Drags the divider between two columns. */
-function startResize(handle: Handle, event: PointerEvent) {
-  const target = event.currentTarget as HTMLElement;
-  target.setPointerCapture(event.pointerId);
-  const startX = event.clientX;
-  const startRefs = graphX.value;
-  const startGraph = graphViewportW.value;
-  const move = (e: PointerEvent) => {
-    const delta = e.clientX - startX;
-    if (handle === "refs") {
-      graphSettings.setRefsWidth(
-        Math.min(startRefs + delta, viewW.value - MESSAGE_MIN_W - GRAPH_WIDTH_MIN),
-      );
-    } else {
-      graphSettings.setGraphWidth(startGraph + delta);
-    }
-  };
-  const stop = () => {
-    target.removeEventListener("pointermove", move);
-    target.removeEventListener("pointerup", stop);
-    target.removeEventListener("pointercancel", stop);
-  };
-  target.addEventListener("pointermove", move);
-  target.addEventListener("pointerup", stop);
-  target.addEventListener("pointercancel", stop);
-}
-
-function resizeByKey(handle: Handle, event: KeyboardEvent) {
-  const step = event.key === "ArrowLeft" ? -10 : event.key === "ArrowRight" ? 10 : 0;
-  if (step === 0) return;
-  event.preventDefault();
-  if (handle === "refs") graphSettings.setRefsWidth(graphX.value + step);
-  else graphSettings.setGraphWidth(graphViewportW.value + step);
-}
-
-/** Double click: the lane area fits the graph again (the labels go back to their usual width). */
-function resetResize(handle: Handle) {
-  if (handle === "refs") graphSettings.setRefsWidth(REFS_WIDTH.initial);
-  else graphSettings.setGraphWidth(null);
-}
+const { startResize, resizeByKey, resetResize } = useColumnResize({
+  graphSettings,
+  graphX,
+  graphViewportW,
+  viewW,
+  messageMinW: MESSAGE_MIN_W,
+});
 
 defineExpose({ scrollToRow, focusRow });
 
