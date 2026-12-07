@@ -158,7 +158,7 @@ function save() {
       <li
         v-for="warning in warnings"
         :key="warning"
-        class="flex items-center gap-1.5 text-amber-600 dark:text-amber-400"
+        class="flex items-center gap-1.5 text-status-modified"
       >
         <TriangleAlert class="size-3.5 shrink-0" /> {{ warning }}
       </li>
@@ -221,7 +221,7 @@ function save() {
             <Input
               :model-value="draft.fonts?.ui ?? ''"
               class="mt-1"
-              placeholder="System default"
+              placeholder="Geist (default)"
               maxlength="120"
               @update:model-value="(value) => setFont('ui', String(value))"
             />
@@ -231,7 +231,7 @@ function save() {
             <Input
               :model-value="draft.fonts?.code ?? ''"
               class="mt-1"
-              placeholder="System monospace"
+              placeholder="Geist Mono (default)"
               maxlength="120"
               @update:model-value="(value) => setFont('code', String(value))"
             />

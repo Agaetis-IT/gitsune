@@ -23,5 +23,9 @@ dist-ssr
 *.sln
 *.sw?
 
+# Playwright reports and traces
+test-results
+playwright-report
+
 # Local Claude Code settings
 .claude/

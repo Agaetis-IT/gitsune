@@ -44,7 +44,7 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     role="menu"
-    class="bg-popover text-popover-foreground absolute z-30 w-60 rounded-md border p-1 text-sm shadow-md"
+    class="bg-popover text-popover-foreground absolute z-30 w-60 rounded-md border p-1 text-sm shadow-popover"
     :style="{ left: `${x + 8}px`, top: `${y + 8}px` }"
   >
     <div class="px-2 py-1.5">

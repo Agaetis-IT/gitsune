@@ -47,7 +47,7 @@ describe("themes", () => {
   it("starts on the default theme in system mode", async () => {
     const { useTheme } = await import("./useTheme");
     const t = useTheme();
-    expect(t.theme.value.id).toBe("default");
+    expect(t.theme.value.id).toBe("gitsune");
     expect(t.mode.value).toBe("system");
     expect(t.themes.value.length).toBeGreaterThanOrEqual(6);
   });
@@ -99,11 +99,11 @@ describe("themes", () => {
     const { useTheme } = await import("./useTheme");
     const t = useTheme();
     t.setTheme("nope");
-    expect(t.themeId.value).toBe("default");
+    expect(t.themeId.value).toBe("gitsune");
     localStorage.setItem("gitsune:theme-id", "custom-gone");
     vi.resetModules();
     const again = (await import("./useTheme")).useTheme();
-    expect(again.theme.value.id).toBe("default");
+    expect(again.theme.value.id).toBe("gitsune");
   });
 
   it("makes a custom copy, edits it, and never changes a built-in theme", async () => {
@@ -134,7 +134,7 @@ describe("themes", () => {
     const t = useTheme();
     const copy = t.createFrom("github");
     t.removeCustom(copy.id);
-    expect(t.themeId.value).toBe("default");
+    expect(t.themeId.value).toBe("gitsune");
     expect(t.customThemes.value).toHaveLength(0);
     t.removeCustom("nord");
     expect(t.themes.value.some((x) => x.id === "nord")).toBe(true);
@@ -219,7 +219,7 @@ describe("themes for a light and a dark system", () => {
     expect(t.theme.value.id).toBe(copy.id);
     t.removeCustom(copy.id);
     expect(t.lightThemeId.value).toBeNull();
-    expect(t.theme.value.id).toBe("default");
+    expect(t.theme.value.id).toBe("gitsune");
   });
 });
 

@@ -275,12 +275,8 @@ function onRefClick(ref: RefInfo) {
           current.upstream ?? "no upstream"
         }}</span>
         <span v-if="current.upstream" class="font-mono font-semibold tabular-nums">
-          <span :class="current.ahead ? 'text-emerald-600 dark:text-emerald-400' : ''">
-            ↑{{ current.ahead }}
-          </span>
-          <span :class="current.behind ? 'text-amber-600 dark:text-amber-400' : ''">
-            ↓{{ current.behind }}
-          </span>
+          <span :class="current.ahead ? 'text-status-added' : ''"> ↑{{ current.ahead }} </span>
+          <span :class="current.behind ? 'text-status-modified' : ''"> ↓{{ current.behind }} </span>
         </span>
         <span v-if="current.conflicts" class="text-destructive">
           {{ current.conflicts }} conflict{{ current.conflicts === 1 ? "" : "s" }}
@@ -442,7 +438,7 @@ function onRefClick(ref: RefInfo) {
                   stroke-width="2.5"
                   stroke-linecap="round"
                   stroke-linejoin="round"
-                  :stroke="badgeOf(row.ref)!.color"
+                  :style="{ stroke: badgeOf(row.ref)!.color }"
                 >
                   <path :d="ICON_PATHS[badgeOf(row.ref)!.icon]" />
                 </svg>
@@ -540,7 +536,7 @@ function onRefClick(ref: RefInfo) {
               />
               <span
                 v-if="tree.dirty"
-                class="size-1.5 shrink-0 rounded-full bg-amber-500"
+                class="size-1.5 shrink-0 rounded-full bg-status-modified"
                 title="Uncommitted changes"
               />
             </button>

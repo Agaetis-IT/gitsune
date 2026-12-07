@@ -1,6 +1,6 @@
 [package]
 name = "gitsune"
-version = "0.4.1"
+version = "0.5.0"
 description = "A git client built around a metro-style branch graph"
 authors = ["Agaetis"]
 license = "MIT"

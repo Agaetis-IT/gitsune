@@ -129,7 +129,7 @@ onBeforeUnmount(() => {
     ref="root"
     role="dialog"
     :aria-label="`Reviewers and checks of pull request ${id}`"
-    class="bg-popover text-popover-foreground fixed z-50 flex max-h-[70vh] w-96 flex-col rounded-md border text-sm shadow-md"
+    class="bg-popover text-popover-foreground fixed z-50 flex max-h-[70vh] w-96 flex-col rounded-md border text-sm shadow-popover"
     :style="position"
   >
     <header class="flex items-start gap-2 border-b px-3 py-2">
@@ -220,7 +220,9 @@ onBeforeUnmount(() => {
             >
               Required
             </span>
-            <span class="text-muted-foreground w-24 shrink-0 text-right text-xs tabular-nums">
+            <span
+              class="text-muted-foreground shrink-0 text-right text-xs whitespace-nowrap tabular-nums"
+            >
               {{ checkDuration(check, now) }}
             </span>
           </li>

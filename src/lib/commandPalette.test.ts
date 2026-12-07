@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildMenuModel, type AppMenuState } from "./appMenu";
 import {
+  acceleratorKeys,
   formatAccelerator,
   fuzzyScore,
   paletteEntries,
@@ -102,6 +103,11 @@ describe("formatAccelerator and remember", () => {
     expect(formatAccelerator("CmdOrCtrl+Shift+F", true)).toBe("⌘⇧F");
     expect(formatAccelerator("CmdOrCtrl+Shift+F", false)).toBe("Ctrl+Shift+F");
     expect(formatAccelerator("CmdOrCtrl+Alt+Z", true)).toBe("⌘⌥Z");
+  });
+
+  it("splits a shortcut into its keys", () => {
+    expect(acceleratorKeys("CmdOrCtrl+Shift+F", true)).toEqual(["⌘", "⇧", "F"]);
+    expect(acceleratorKeys("CmdOrCtrl+Shift+F", false)).toEqual(["Ctrl", "Shift", "F"]);
   });
 
   it("keeps the last five distinct ids, newest first", () => {

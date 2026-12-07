@@ -1,22 +1,42 @@
 <script setup lang="ts">
 import { Minus, Plus } from "@lucide/vue";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { GraphMeta, GraphRow, Lane, RefInfo } from "@/lib/api";
 import type { PrBadge } from "@/lib/prStatus";
-import { draw, type PillRect, type Theme, type WipRow } from "@/lib/metro/draw";
-import { isOnStation, laneAt, rowAtY } from "@/lib/metro/geometry";
 import {
-  clampZoom,
+  draw,
+  type DrawMarks,
+  type HeadMarker,
+  type PillRect,
+  type Theme,
+  type WipRow,
+} from "@/lib/metro/draw";
+import { isOnStation, laneAt, laneVerticalRange, rowAtY } from "@/lib/metro/geometry";
+import {
+  colX,
   type Density,
   graphContentWidth,
   metricsFor,
+  rowCenterY,
   rowTop,
   scaleMetrics,
   ZOOM,
 } from "@/lib/metro/metrics";
 import { GRAPH_WIDTH_MIN, REFS_WIDTH, useGraphSettings } from "@/composables/useGraphSettings";
 import { useTheme } from "@/composables/useTheme";
+import { laneColor } from "@/lib/metro/palette";
 import { type FetchPage, RowCache } from "@/lib/metro/rowCache";
+import {
+  easeInOutCubic,
+  easeOutCubic,
+  movedRemoteRefs,
+  prefersReducedMotion,
+  rowsAddedAbove,
+} from "@/lib/metro/motion";
+import { useCanvasEffects } from "./useCanvasEffects";
+import { useColumnResize } from "./useColumnResize";
+import { useGraphZoom, ZOOM_STEP } from "./useGraphZoom";
+import { HEAD_BAR_W, useHeadMarker } from "./useHeadMarker";
 
 /** What was right-clicked in the graph. */
 export type GraphContextTarget =
@@ -55,6 +75,12 @@ const props = withDefaults(
     prBadges?: ReadonlyMap<string, PrBadge>;
     /** The author whose commits stay in full while the others fade (`personKey`). */
     focusAuthor?: string | null;
+    /** A fetch, pull or push is running: trains run along the lane of HEAD. */
+    busy?: boolean;
+    /** A merge, rebase, cherry-pick or revert stopped (on conflicts): HEAD becomes a signal. */
+    alert?: boolean;
+    /** The merge commit the user just made: the merged branch is drawn running into it. */
+    mergedCommit?: string | null;
   }>(),
   {
     density: "compact",
@@ -70,6 +96,9 @@ const props = withDefaults(
     initials: true,
     prBadges: undefined,
     focusAuthor: null,
+    busy: false,
+    alert: false,
+    mergedCommit: null,
   },
 );
 
@@ -159,6 +188,223 @@ let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 let reportedTop: { id: string; offset: number } | null = null;
 /** Ref labels as last drawn, for right-click hit testing. */
 let lastPills: PillRect[] = [];
+const { headMarker, headChange, headState, setHeadMarker } = useHeadMarker({
+  hoverRow,
+  headRow: () => props.headRow,
+  refs: () => props.meta.refs,
+});
+
+// ---- Animations over the canvas (the canvas itself only moves for a short while) ----
+
+/** Stations, working tree circle and labels as last drawn, for the layers over the canvas. */
+const marks = shallowRef<DrawMarks>({ stations: [], wip: null });
+const pillMarks = shallowRef<PillRect[]>([]);
+/** Rows still sliding into place after new commits arrived on top (in pixels, eases to 0). */
+let slideOffset = 0;
+/** A merged branch being drawn into its merge commit. */
+let reveal: { row: number; progress: number } | null = null;
+const { later, run, nextEffectId, rings, flashes, pulses, ghosts, glow, addEffect, ring } =
+  useCanvasEffects(() => render());
+
+const stationAt = computed(() => new Map(marks.value.stations.map((st) => [st.row, st])));
+/** Top of a row in the layers below the working tree row (follows the scroll). */
+function rowY(row: number) {
+  void marks.value;
+  return rowTop(row, metrics.value) - scrollTop;
+}
+/** The color of the lane of a row, for the flash of a jump. */
+function rowColor(row: number) {
+  const data = cache.getRow(row);
+  const lane = data ? props.meta.lanes[data.lane] : undefined;
+  return laneColor(theme.palette, lane?.color ?? null);
+}
+
+/** Where the straight line of a lane is in view (positions of the graph layer). */
+function laneSpan(laneId: number) {
+  const lane = props.meta.lanes[laneId];
+  const vertical = lane ? laneVerticalRange(lane) : null;
+  if (!lane || !vertical) return null;
+  const m = metrics.value;
+  const x = colX(lane.col, m) - scrollLeft;
+  const top = Math.max(0, rowCenterY(vertical.from, m) - scrollTop);
+  const bottom = Math.min(viewH.value - inset.value, rowCenterY(vertical.to, m) - scrollTop);
+  if (bottom - top < 4 || x < -m.lineW || x > graphViewportW.value + m.lineW) return null;
+  return { x, top, bottom, w: m.lineW, color: laneColor(theme.palette, lane.color) };
+}
+
+const glowSpan = computed(() => {
+  void marks.value; // follows the scroll
+  return glow.value ? { id: glow.value.id, ...laneSpan(glow.value.lane) } : null;
+});
+/** The lane of HEAD, from its commit down, while a fetch, pull or push runs. */
+const trainSpan = computed(() => {
+  void marks.value;
+  if (!props.busy || props.headRow === null || prefersReducedMotion()) return null;
+  const data = cache.getRow(props.headRow);
+  const span = data ? laneSpan(data.lane) : null;
+  if (!span) return null;
+  const head = rowCenterY(props.headRow, metrics.value) - scrollTop;
+  const top = Math.max(span.top, head);
+  return span.bottom - top < 4 ? null : { ...span, top };
+});
+/** The station of HEAD as a signal while an operation is stopped. */
+const signal = computed(() =>
+  props.alert && props.headRow !== null ? (stationAt.value.get(props.headRow) ?? null) : null,
+);
+/**
+ * Marks along the scrollbar: HEAD, the selection, search results and the tips of local branches,
+ * at most one per pixel row of the track (the most important kind wins).
+ */
+const scrollMarks = computed(() => {
+  const total = props.meta.total;
+  const trackH = viewH.value - inset.value;
+  if (total === 0 || trackH < 40 || contentH.value <= viewH.value) return [];
+  type Mark = { row: number; kind: "head" | "selected" | "match" | "tip"; title: string };
+  const rank = { head: 0, selected: 1, match: 2, tip: 3 };
+  const byPixel = new Map<number, Mark & { y: number }>();
+  const add = (mark: Mark) => {
+    const y = Math.round((mark.row / total) * (trackH - 4));
+    const there = byPixel.get(y);
+    if (!there || rank[mark.kind] < rank[there.kind]) byPixel.set(y, { ...mark, y });
+  };
+  for (const ref of props.meta.refs) {
+    if (ref.kind === "local" && !ref.isHead) add({ row: ref.row, kind: "tip", title: ref.name });
+  }
+  for (const row of props.matches) add({ row, kind: "match", title: "Search result" });
+  if (props.selected !== null)
+    add({ row: props.selected, kind: "selected", title: "Selected commit" });
+  const head = props.meta.refs.find((ref) => ref.isHead);
+  if (props.headRow !== null)
+    add({ row: props.headRow, kind: "head", title: `HEAD${head ? ` · ${head.name}` : ""}` });
+  return [...byPixel.values()];
+});
+const headLaneColor = computed(() => {
+  const head = props.meta.refs.find((ref) => ref.isHead);
+  const lane = head ? props.meta.lanes[head.lane] : undefined;
+  return laneColor(appTheme.palette.value, lane?.color ?? null);
+});
+
+/** The working tree circle turns while there are changes. */
+const wipTurning = computed(() => (props.wip?.count ?? 0) > 0);
+const pulseRects = computed(() =>
+  pulses.value.flatMap((pulse) => {
+    const pill = pillMarks.value.find((p) => !p.badge && p.members?.includes(pulse.ref));
+    return pill ? [{ id: pulse.id, x: pill.x, y: pill.y, w: pill.w, h: pill.h }] : [];
+  }),
+);
+
+/** Pictures of the labels with a remote branch, before a refresh, to glide them where they go. */
+function snapshotRemoteLabels() {
+  const el = canvas.value;
+  if (!el || prefersReducedMotion()) return [];
+  const dpr = window.devicePixelRatio || 1;
+  const shots: Array<{
+    members: string[];
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    url: string;
+  }> = [];
+  for (const pill of lastPills) {
+    if (
+      pill.badge ||
+      pill.more ||
+      !pill.members?.some((name) => name.startsWith("refs/remotes/"))
+    ) {
+      continue;
+    }
+    const cut = document.createElement("canvas");
+    cut.width = Math.ceil(pill.w * dpr);
+    cut.height = Math.ceil(pill.h * dpr);
+    cut
+      .getContext("2d")
+      ?.drawImage(
+        el,
+        pill.x * dpr,
+        pill.y * dpr,
+        cut.width,
+        cut.height,
+        0,
+        0,
+        cut.width,
+        cut.height,
+      );
+    shots.push({
+      members: pill.members,
+      x: pill.x,
+      y: pill.y,
+      w: pill.w,
+      h: pill.h,
+      url: cut.toDataURL(),
+    });
+  }
+  return shots;
+}
+
+interface Arrival {
+  /** The commit at the top before the refresh (the view was at the top), else `null`. */
+  topId: string | null;
+  refsBefore: GraphMeta["refs"];
+  shots: ReturnType<typeof snapshotRemoteLabels>;
+}
+let arrival: Arrival | null = null;
+/** The merge commit already shown running in, so it is shown once. */
+let mergeShown: string | null = null;
+
+/** After a refresh, once its rows are in: new commits slide in, moved remote branches travel. */
+async function playArrival(what: Arrival) {
+  if (prefersReducedMotion()) return;
+  const rowH = metrics.value.rowH;
+  const merged = props.mergedCommit !== mergeShown ? props.mergedCommit : null;
+  const mergeRow = merged ? rowsAddedAbove(merged, (row) => cache.getRow(row)?.id, 40) : null;
+  if (mergeRow !== null) {
+    mergeShown = merged;
+    reveal = { row: mergeRow, progress: 0 };
+  }
+
+  const added =
+    what.topId !== null && scrollTop === 0
+      ? rowsAddedAbove(what.topId, (row) => cache.getRow(row)?.id, 30)
+      : null;
+  if (added) {
+    await run(450, (p) => (slideOffset = added * rowH * (1 - easeOutCubic(p))));
+    slideOffset = 0;
+    for (let row = 0; row < added; row++) if (row !== mergeRow) ring(row);
+  }
+
+  if (mergeRow !== null) {
+    await run(900, (p) => (reveal = { row: mergeRow, progress: easeInOutCubic(p) }));
+    reveal = null;
+    render();
+    ring(mergeRow);
+  }
+
+  const moved = movedRemoteRefs(what.refsBefore, props.meta.refs);
+  for (const name of moved) {
+    const to = lastPills.find((p) => !p.badge && p.members?.includes(name));
+    if (!to) continue;
+    const from = what.shots.find((shot) => shot.members.includes(name));
+    if (from && (Math.abs(from.x - to.x) > 2 || Math.abs(from.y - to.y) > 2)) {
+      addEffect(
+        ghosts,
+        {
+          url: from.url,
+          x: from.x,
+          y: from.y,
+          w: from.w,
+          h: from.h,
+          dx: to.x + to.w - from.w - from.x,
+          dy: to.y - from.y,
+        },
+        800,
+      );
+      later(700, () => addEffect(pulses, { ref: name }, 2300));
+    } else {
+      addEffect(pulses, { ref: name }, 2300);
+    }
+  }
+}
 
 const cache = new RowCache({
   fetchPage: (cursor, limit) => props.fetchPage(cursor, limit),
@@ -182,16 +428,31 @@ const cache = new RowCache({
 
 const appTheme = useTheme();
 
+/** The CSS variables the colors of the pull request badges name. */
+const PR_VARS = [
+  "--destructive",
+  "--status-modified",
+  "--status-added",
+  "--status-renamed",
+  "--muted-foreground",
+];
+
 function readTheme(): Theme {
   const root = document.documentElement;
   const style = getComputedStyle(root);
   const dark = root.classList.contains("dark");
   const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  const vars: Record<string, string> = {};
+  for (const name of PR_VARS) vars[name] = read(name, "");
   return {
-    background: read("--background", dark ? "#0d0d0d" : "#ffffff"),
-    foreground: read("--foreground", dark ? "#fafafa" : "#171717"),
-    muted: read("--muted-foreground", dark ? "#a3a3a3" : "#737373"),
+    background: read("--card", dark ? "#151933" : "#ffffff"),
+    foreground: read("--foreground", dark ? "#f6f1e9" : "#12162e"),
+    muted: read("--muted-foreground", dark ? "#a2a6c2" : "#5b5f7a"),
+    brand: read("--brand", dark ? "#ff6a55" : "#c4392a"),
+    brandSubtle: read("--brand-subtle", dark ? "#3a1f2a" : "#fbe6df"),
+    highlight: read("--status-modified", dark ? "#ffc247" : "#946500"),
     palette: appTheme.palette.value,
+    vars,
   };
 }
 let theme = readTheme();
@@ -215,6 +476,9 @@ function endReload() {
   reloading = false;
   clearTimeout(reloadTimer);
   scheduleDraw();
+  const what = arrival;
+  arrival = null;
+  if (what) void nextTick(() => requestAnimationFrame(() => void playArrival(what)));
 }
 
 /** Tells the parent which commit is at the top of the view, when it is known. */
@@ -260,12 +524,14 @@ function render() {
     el.style.height = `${viewH.value}px`;
   }
   const pills: PillRect[] = [];
+  const heads: HeadMarker[] = [];
+  const drawn: DrawMarks = { stations: [], wip: null };
   draw({
     ctx,
     width: viewW.value,
     height: viewH.value,
     dpr,
-    scrollTop,
+    scrollTop: scrollTop + slideOffset,
     graphScrollX: scrollLeft,
     graphViewportW: graphViewportW.value,
     graphX: graphX.value,
@@ -290,8 +556,18 @@ function render() {
     topInset: inset.value,
     wip: props.wip,
     pills,
+    heads,
+    marks: drawn,
+    wipRingOver: wipTurning.value,
+    reveal,
+    skeletonPulse: (Math.sin(performance.now() / 260) + 1) / 2,
   });
   lastPills = pills;
+  pillMarks.value = pills;
+  marks.value = drawn;
+  // Rows still loading pulse: draw again on the next frame until they are in.
+  if (drawn.skeleton && !prefersReducedMotion()) scheduleDraw();
+  setHeadMarker(heads[0] ?? null);
 }
 
 function onScroll() {
@@ -307,7 +583,7 @@ function onScroll() {
   scheduleDraw();
 }
 
-function pointerPosition(event: PointerEvent | MouseEvent) {
+function pointerPosition(event: { clientX: number; clientY: number }) {
   const el = scroller.value;
   if (!el) return null;
   const rect = el.getBoundingClientRect();
@@ -338,11 +614,16 @@ function onPointerMove(event: PointerEvent) {
   }
   tooltip.value = next;
   if (scroller.value) {
-    const onLane =
-      next === null &&
-      inGraph(point.x) &&
-      point.y >= inset.value &&
-      laneAt(point.x - graphX.value + scrollLeft, contentY, props.meta.lanes, m) !== null;
+    const laneUnder =
+      next === null && inGraph(point.x) && point.y >= inset.value
+        ? laneAt(point.x - graphX.value + scrollLeft, contentY, props.meta.lanes, m)
+        : null;
+    const onLane = laneUnder !== null;
+    if ((laneUnder?.id ?? null) !== hoveredLane) {
+      hoveredLane = laneUnder?.id ?? null;
+      if (laneUnder && !prefersReducedMotion())
+        glow.value = { id: nextEffectId(), lane: laneUnder.id };
+    }
     const onMore = lastPills.some(
       (p) =>
         p.more && point.x >= p.x && point.x <= p.x + p.w && point.y >= p.y && point.y <= p.y + p.h,
@@ -360,8 +641,12 @@ function onPointerMove(event: PointerEvent) {
   }
 }
 
+/** The lane under the pointer: its glow runs once each time the pointer reaches it. */
+let hoveredLane: number | null = null;
+
 function onPointerLeave() {
   tooltip.value = null;
+  hoveredLane = null;
   if (hoverRow.value !== null) {
     hoverRow.value = null;
     scheduleDraw();
@@ -504,13 +789,46 @@ function scrollToRow(row: number) {
   }
 }
 
-/** Selects a row and scrolls it to the middle of the view. */
-function focusRow(row: number) {
+/**
+ * Selects a row and scrolls it to the middle of the view. With `animate` (the default) the view
+ * glides there and the commit sends a wave, so the eye finds it. With `select: false` the view
+ * only goes there: the selection (a commit or the working tree) stays as it is.
+ */
+function focusRow(
+  row: number,
+  {
+    animate: animated = true,
+    select: selecting = true,
+  }: { animate?: boolean; select?: boolean } = {},
+) {
   const el = scroller.value;
   if (!el || row < 0 || row >= props.meta.total) return;
   const m = metrics.value;
-  el.scrollTop = Math.max(0, rowTop(row, m) - (el.clientHeight - inset.value - m.rowH) / 2);
-  select(row);
+  const top = Math.max(0, rowTop(row, m) - (el.clientHeight - inset.value - m.rowH) / 2);
+  if (selecting) select(row);
+  if (!animated || prefersReducedMotion()) {
+    el.scrollTop = top;
+    return;
+  }
+  // Far away: jump close first, so the glide stays short.
+  const near = 12 * m.rowH;
+  if (Math.abs(top - el.scrollTop) > 3 * near) {
+    el.scrollTop = top + (top > el.scrollTop ? -near : near);
+  }
+  let landed = false;
+  const land = () => {
+    if (landed) return;
+    landed = true;
+    addEffect(flashes, { row }, 1500);
+    ring(row);
+  };
+  if (Math.abs(el.scrollTop - top) < 1) {
+    land();
+    return;
+  }
+  el.addEventListener("scrollend", land, { once: true });
+  later(900, land);
+  el.scrollTo({ top, behavior: "smooth" });
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -533,53 +851,14 @@ function onKeydown(event: KeyboardEvent) {
   scrollToRow(row);
 }
 
-/** The commit under the pointer when a zoom starts, kept under it while the picture grows. */
-let zoomAnchor: { row: number; y: number } | null = null;
-
-function onWheel(event: WheelEvent) {
-  // Ctrl/Cmd + wheel (or trackpad pinch) zooms the graph, around the pointer.
-  if (!event.ctrlKey && !event.metaKey) return;
-  event.preventDefault();
-  // A wheel click is a big delta, a pinch a small one: both give a smooth change.
-  const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
-  zoomTo(
-    props.zoom * Math.exp(-Math.max(-60, Math.min(60, delta)) * 0.01),
-    pointerPosition(event) ?? undefined,
-  );
-}
-
-/** Sets the zoom, keeping the commit at the middle of the view (or under `at`) in place. */
-function zoomTo(value: number, at?: { x: number; y: number }) {
-  const next = clampZoom(value);
-  if (next === props.zoom) return;
-  const y = at?.y ?? viewH.value / 2;
-  zoomAnchor ??= { row: (y - inset.value + scrollTop) / metrics.value.rowH, y };
-  emit("update:zoom", next);
-}
-
-const ZOOM_STEP = 0.1;
-const zoomPercent = computed(() => Math.round(props.zoom * 100));
-
-// A pinch on a trackpad reaches WebKit (macOS) as gesture events, not as a wheel with Ctrl.
-interface PinchEvent extends Event {
-  scale: number;
-  clientX: number;
-  clientY: number;
-}
-let pinchFrom = 1;
-function onPinchStart(event: Event) {
-  event.preventDefault();
-  pinchFrom = props.zoom;
-}
-function onPinchEnd(event: Event) {
-  event.preventDefault();
-}
-function onPinch(event: Event) {
-  event.preventDefault();
-  const pinch = event as PinchEvent;
-  const point = pointerPosition({ clientX: pinch.clientX, clientY: pinch.clientY } as MouseEvent);
-  zoomTo(pinchFrom * pinch.scale, point ?? undefined);
-}
+const { zoomTo, takeAnchor, onWheel, zoomPercent } = useGraphZoom({
+  zoom: () => props.zoom,
+  scroller,
+  pointerPosition,
+  centerY: () => viewH.value / 2,
+  rowAtY: (y) => (y - inset.value + scrollTop) / metrics.value.rowH,
+  onZoom: (zoom) => emit("update:zoom", zoom),
+});
 
 let resizeObserver: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
@@ -595,9 +874,8 @@ onMounted(() => {
     scheduleDraw();
   });
   resizeObserver.observe(el);
-  el.addEventListener("gesturestart", onPinchStart);
-  el.addEventListener("gesturechange", onPinch);
-  el.addEventListener("gestureend", onPinchEnd);
+  // The canvas draws with the interface font: once it has loaded, draw again with it.
+  void document.fonts?.ready.then(() => scheduleDraw());
   if (props.initialScrollTop > 0) {
     el.scrollTop = props.initialScrollTop;
     scrollTop = el.scrollTop;
@@ -613,10 +891,6 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  const el = scroller.value;
-  el?.removeEventListener("gesturestart", onPinchStart);
-  el?.removeEventListener("gesturechange", onPinch);
-  el?.removeEventListener("gestureend", onPinchEnd);
   resizeObserver?.disconnect();
   themeObserver?.disconnect();
   if (frame) cancelAnimationFrame(frame);
@@ -626,8 +900,16 @@ onBeforeUnmount(() => {
 // A new graph: forget loaded rows and go back to the top.
 watch(
   () => props.meta,
-  async () => {
+  async (_, before) => {
     const anchor = props.anchor;
+    // A refresh: remember what was there, to animate what changed once the new rows are in.
+    arrival = anchor
+      ? {
+          topId: scrollTop === 0 ? (cache.getRow(0)?.id ?? null) : null,
+          refsBefore: before.refs,
+          shots: snapshotRemoteLabels(),
+        }
+      : null;
     cache.reset();
     pendingSelect = null;
     hoverRow.value = null;
@@ -667,8 +949,7 @@ watch(
   () => [props.density, props.initials, props.zoom] as const,
   async (_, [previousDensity, previousInitials, previousZoom]) => {
     const before = scaleMetrics(metricsFor(previousDensity, previousInitials), previousZoom);
-    const anchor = zoomAnchor;
-    zoomAnchor = null;
+    const anchor = takeAnchor();
     const topRow = scrollTop / before.rowH;
     const oldWidth = graphContentWidth(props.meta.maxCols, before);
     await nextTick();
@@ -702,52 +983,18 @@ watch(
     graphSettings.remoteIcons.value,
     props.prBadges,
     props.focusAuthor,
+    wipTurning.value,
   ],
   scheduleDraw,
 );
 
-type Handle = "refs" | "graph";
-
-/** Drags the divider between two columns. */
-function startResize(handle: Handle, event: PointerEvent) {
-  const target = event.currentTarget as HTMLElement;
-  target.setPointerCapture(event.pointerId);
-  const startX = event.clientX;
-  const startRefs = graphX.value;
-  const startGraph = graphViewportW.value;
-  const move = (e: PointerEvent) => {
-    const delta = e.clientX - startX;
-    if (handle === "refs") {
-      graphSettings.setRefsWidth(
-        Math.min(startRefs + delta, viewW.value - MESSAGE_MIN_W - GRAPH_WIDTH_MIN),
-      );
-    } else {
-      graphSettings.setGraphWidth(startGraph + delta);
-    }
-  };
-  const stop = () => {
-    target.removeEventListener("pointermove", move);
-    target.removeEventListener("pointerup", stop);
-    target.removeEventListener("pointercancel", stop);
-  };
-  target.addEventListener("pointermove", move);
-  target.addEventListener("pointerup", stop);
-  target.addEventListener("pointercancel", stop);
-}
-
-function resizeByKey(handle: Handle, event: KeyboardEvent) {
-  const step = event.key === "ArrowLeft" ? -10 : event.key === "ArrowRight" ? 10 : 0;
-  if (step === 0) return;
-  event.preventDefault();
-  if (handle === "refs") graphSettings.setRefsWidth(graphX.value + step);
-  else graphSettings.setGraphWidth(graphViewportW.value + step);
-}
-
-/** Double click: the lane area fits the graph again (the labels go back to their usual width). */
-function resetResize(handle: Handle) {
-  if (handle === "refs") graphSettings.setRefsWidth(REFS_WIDTH.initial);
-  else graphSettings.setGraphWidth(null);
-}
+const { startResize, resizeByKey, resetResize } = useColumnResize({
+  graphSettings,
+  graphX,
+  graphViewportW,
+  viewW,
+  messageMinW: MESSAGE_MIN_W,
+});
 
 defineExpose({ scrollToRow, focusRow });
 
@@ -757,7 +1004,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 <template>
   <div class="relative flex h-full w-full flex-col overflow-hidden">
     <div
-      class="text-muted-foreground bg-background relative shrink-0 border-b text-[10px] font-medium tracking-wide uppercase select-none"
+      class="text-muted-foreground bg-muted relative shrink-0 border-b text-[11px] font-semibold tracking-[0.06em] uppercase select-none"
       :style="{ height: `${HEADER_H}px` }"
     >
       <span class="absolute top-0 flex h-full items-center pl-2" :style="{ left: '0px' }">
@@ -792,6 +1039,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
       tabindex="0"
       role="listbox"
       aria-label="Commit graph"
+      :aria-description="`${meta.total} ${meta.total === 1 ? 'commit' : 'commits'}`"
       @scroll.passive="onScroll"
       @pointermove="onPointerMove"
       @pointerleave="onPointerLeave"
@@ -803,12 +1051,210 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
     >
       <div class="sticky top-0 left-0 h-0 w-0">
         <canvas ref="canvas" class="absolute top-0 left-0 block" />
+        <!-- Animations over the canvas: the rows, then the lane area, then the working tree. -->
+        <div
+          class="pointer-events-none absolute left-0 overflow-hidden"
+          :style="{
+            top: `${inset}px`,
+            width: `${viewW}px`,
+            height: `${Math.max(0, viewH - inset)}px`,
+          }"
+          aria-hidden="true"
+        >
+          <div
+            v-for="flash in flashes"
+            :key="flash.id"
+            class="fx-flash"
+            :style="{
+              top: `${rowY(flash.row)}px`,
+              height: `${metrics.rowH}px`,
+              background: rowColor(flash.row),
+            }"
+          />
+          <img
+            v-for="ghost in ghosts"
+            :key="ghost.id"
+            class="fx-ghost"
+            :src="ghost.url"
+            alt=""
+            :style="{
+              left: `${ghost.x}px`,
+              top: `${ghost.y - inset}px`,
+              width: `${ghost.w}px`,
+              height: `${ghost.h}px`,
+              '--dx': `${ghost.dx}px`,
+              '--dy': `${ghost.dy}px`,
+            }"
+          />
+          <div
+            v-for="pulse in pulseRects"
+            :key="pulse.id"
+            class="fx-pulse"
+            :style="{
+              left: `${pulse.x}px`,
+              top: `${pulse.y - inset}px`,
+              width: `${pulse.w}px`,
+              height: `${pulse.h}px`,
+            }"
+          />
+        </div>
+        <div
+          class="pointer-events-none absolute overflow-hidden"
+          :style="{
+            top: `${inset}px`,
+            left: `${graphX}px`,
+            width: `${graphViewportW}px`,
+            height: `${Math.max(0, viewH - inset)}px`,
+            '--fx-scale': zoom,
+          }"
+          aria-hidden="true"
+        >
+          <div
+            v-if="trainSpan"
+            class="fx-train"
+            :style="{
+              left: `${trainSpan.x}px`,
+              top: `${trainSpan.top}px`,
+              height: `${trainSpan.bottom - trainSpan.top}px`,
+              width: `${trainSpan.w}px`,
+              '--fx-color': trainSpan.color,
+            }"
+          />
+          <div
+            v-if="glowSpan && glowSpan.x !== undefined"
+            :key="glowSpan.id"
+            class="fx-glow"
+            :style="{
+              left: `${glowSpan.x}px`,
+              top: `${glowSpan.top}px`,
+              height: `${(glowSpan.bottom ?? 0) - (glowSpan.top ?? 0)}px`,
+              width: `${glowSpan.w}px`,
+              '--fx-color': glowSpan.color,
+            }"
+          />
+          <template v-for="wave in rings" :key="wave.id">
+            <div
+              v-if="stationAt.get(wave.row)"
+              class="fx-ring"
+              :style="{
+                left: `${stationAt.get(wave.row)!.x - graphX}px`,
+                top: `${stationAt.get(wave.row)!.y - inset}px`,
+                width: `${stationAt.get(wave.row)!.r * 2}px`,
+                height: `${stationAt.get(wave.row)!.r * 2}px`,
+                '--fx-color': stationAt.get(wave.row)!.color,
+              }"
+            />
+          </template>
+          <div
+            v-if="signal"
+            class="fx-signal"
+            :style="{
+              left: `${signal.x - graphX}px`,
+              top: `${signal.y - inset}px`,
+              width: `${signal.r * 2}px`,
+              height: `${signal.r * 2}px`,
+            }"
+          >
+            <i />
+          </div>
+        </div>
+        <div
+          v-if="scrollMarks.length"
+          class="pointer-events-none absolute"
+          :style="{
+            top: `${inset}px`,
+            left: `${viewW - 10}px`,
+            width: '10px',
+            height: `${Math.max(0, viewH - inset)}px`,
+          }"
+        >
+          <button
+            v-for="mark in scrollMarks"
+            :key="`${mark.kind}:${mark.row}`"
+            type="button"
+            class="scroll-mark pointer-events-auto"
+            :class="`scroll-mark-${mark.kind}`"
+            :style="{
+              top: `${mark.y}px`,
+              ...(mark.kind === 'head' ? { background: headLaneColor } : {}),
+            }"
+            :title="mark.title"
+            :aria-label="`Go to ${mark.title}`"
+            tabindex="-1"
+            @click.stop="focusRow(mark.row)"
+            @pointerdown.stop
+          />
+        </div>
+        <div
+          v-if="wipTurning && marks.wip"
+          class="pointer-events-none absolute top-0 overflow-hidden"
+          :style="{ left: `${graphX}px`, width: `${graphViewportW}px`, height: `${inset}px` }"
+          aria-hidden="true"
+        >
+          <svg
+            class="fx-wip"
+            :style="{
+              left: `${marks.wip.x - graphX}px`,
+              top: `${marks.wip.y}px`,
+            }"
+            :width="(marks.wip.r + marks.wip.lineW) * 2"
+            :height="(marks.wip.r + marks.wip.lineW) * 2"
+          >
+            <circle
+              :cx="marks.wip.r + marks.wip.lineW"
+              :cy="marks.wip.r + marks.wip.lineW"
+              :r="marks.wip.r"
+              fill="none"
+              :stroke="marks.wip.color"
+              :stroke-width="marks.wip.lineW"
+              stroke-dasharray="3 3"
+            />
+          </svg>
+        </div>
+        <div
+          v-if="headMarker"
+          class="head-layer pointer-events-none absolute overflow-hidden"
+          :style="{
+            top: `${inset}px`,
+            left: `${HEAD_BAR_W * zoom}px`,
+            width: `${Math.max(0, viewW - HEAD_BAR_W * zoom)}px`,
+            height: `${Math.max(0, viewH - inset)}px`,
+            opacity: headMarker.alpha,
+            '--head-color': headMarker.color,
+            '--head-scale': zoom,
+          }"
+          aria-hidden="true"
+        >
+          <div :key="headChange" class="contents" :data-state="headState">
+            <div
+              v-if="headMarker.rail"
+              class="head-rail"
+              :style="{
+                left: `${headMarker.rail.from - HEAD_BAR_W * zoom}px`,
+                top: `${headMarker.y - inset}px`,
+                width: `${headMarker.rail.to - headMarker.rail.from}px`,
+                '--rail-length': `${headMarker.rail.to - headMarker.rail.from}px`,
+              }"
+            />
+            <div
+              class="head-dot"
+              :style="{
+                left: `${headMarker.x - HEAD_BAR_W * zoom}px`,
+                top: `${headMarker.y - inset}px`,
+              }"
+            >
+              <i class="head-halo" />
+              <i class="head-wave" />
+              <i class="head-core" />
+            </div>
+          </div>
+        </div>
       </div>
       <div :style="{ height: `${contentH}px`, width: `${spacerW}px` }" />
     </div>
 
     <div
-      class="bg-popover/95 text-popover-foreground absolute right-3 bottom-2 z-10 flex items-center gap-0.5 rounded-full border px-1 py-0.5 text-[11px] shadow-sm backdrop-blur"
+      class="bg-popover/95 text-popover-foreground absolute right-3 bottom-2 z-10 flex items-center gap-0.5 rounded-full border px-1 py-0.5 text-[11px] shadow-popover backdrop-blur"
       role="group"
       aria-label="Zoom"
       @pointerdown.stop
@@ -860,7 +1306,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 
     <div
       v-if="tooltip"
-      class="bg-popover text-popover-foreground pointer-events-none absolute z-10 w-72 rounded-md border p-2.5 text-xs shadow-md"
+      class="bg-popover text-popover-foreground pointer-events-none absolute z-10 w-72 rounded-md border p-2.5 text-xs shadow-popover"
       :style="{ left: `${tooltip.x}px`, top: `${tooltip.y}px` }"
     >
       <p class="mb-1 text-sm leading-snug font-medium break-words">{{ tooltip.row.summary }}</p>
@@ -876,6 +1322,296 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 </template>
 
 <style scoped>
+/* The "you are here" dot of HEAD: a slow wave, quicker on hover, and a train along the line to
+   the station after a change of HEAD. Sizes follow the zoom of the graph. */
+.head-dot {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.head-dot > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  translate: -50% -50%;
+  background: var(--head-color);
+}
+.head-core {
+  width: calc(6.4px * var(--head-scale));
+  height: calc(6.4px * var(--head-scale));
+}
+.head-halo {
+  width: calc(12px * var(--head-scale));
+  height: calc(12px * var(--head-scale));
+  opacity: 0.3;
+}
+.head-dot > .head-wave {
+  width: calc(12px * var(--head-scale));
+  height: calc(12px * var(--head-scale));
+  background: none;
+  border: calc(1.5px * var(--head-scale)) solid var(--head-color);
+  opacity: 0;
+}
+.head-rail {
+  position: absolute;
+  height: calc(2px * var(--head-scale));
+  translate: 0 -50%;
+  overflow: hidden;
+}
+.head-rail::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(36px * var(--head-scale));
+  height: 100%;
+  border-radius: 2px;
+  translate: -100% 0;
+  opacity: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--head-color) 30%, white)
+  );
+}
+[data-state="idle"] .head-wave {
+  animation: head-wave 3s ease-out infinite;
+}
+[data-state="hover"] .head-wave {
+  animation: head-wave 2.2s ease-out infinite;
+}
+[data-state="change"] .head-wave {
+  animation: head-wave 2.2s ease-out 2;
+}
+[data-state="change"] .head-rail::after {
+  animation: head-train 1.6s cubic-bezier(0.4, 0, 0.3, 1) 1;
+}
+@keyframes head-wave {
+  0% {
+    scale: 1;
+    opacity: 0.7;
+  }
+  70%,
+  100% {
+    scale: 2.4;
+    opacity: 0;
+  }
+}
+@keyframes head-train {
+  0% {
+    translate: -100% 0;
+    opacity: 0;
+  }
+  10%,
+  75% {
+    opacity: 1;
+  }
+  85%,
+  100% {
+    translate: var(--rail-length) 0;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .head-wave,
+  .head-rail::after {
+    animation: none !important;
+  }
+}
+
+/* Marks along the scrollbar. */
+.scroll-mark {
+  position: absolute;
+  right: 2px;
+  width: 6px;
+  height: 3px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.scroll-mark:hover {
+  width: 10px;
+  right: 0;
+}
+.scroll-mark-head {
+  height: 4px;
+  width: 8px;
+  right: 1px;
+}
+.scroll-mark-selected {
+  background: var(--foreground);
+  height: 2px;
+}
+.scroll-mark-match {
+  background: var(--status-modified);
+}
+.scroll-mark-tip {
+  background: var(--muted-foreground);
+  opacity: 0.6;
+  height: 2px;
+  width: 4px;
+}
+
+/* ---- Animations of the graph (sizes follow its zoom through --fx-scale) ---- */
+.fx-flash {
+  position: absolute;
+  left: 0;
+  right: 0;
+  opacity: 0;
+  animation: fx-flash 1.4s ease-out;
+}
+@keyframes fx-flash {
+  0% {
+    opacity: 0.3;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.fx-ring {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: calc(1.5px * var(--fx-scale)) solid var(--fx-color);
+  opacity: 0;
+  animation: fx-ring 1.6s ease-out 2;
+}
+@keyframes fx-ring {
+  0% {
+    scale: 1;
+    opacity: 0.8;
+  }
+  70%,
+  100% {
+    scale: 2.4;
+    opacity: 0;
+  }
+}
+.fx-ghost {
+  position: absolute;
+  animation: fx-ghost 0.75s cubic-bezier(0.45, 0, 0.2, 1) forwards;
+}
+@keyframes fx-ghost {
+  85% {
+    opacity: 1;
+  }
+  100% {
+    translate: var(--dx) var(--dy);
+    opacity: 0;
+  }
+}
+.fx-pulse {
+  position: absolute;
+  border-radius: 999px;
+  border: 1.5px solid var(--foreground);
+  opacity: 0;
+  animation: fx-pulse 1.1s ease-out 2;
+}
+@keyframes fx-pulse {
+  0% {
+    scale: 1;
+    opacity: 0.7;
+  }
+  80%,
+  100% {
+    scale: 1.25 1.8;
+    opacity: 0;
+  }
+}
+.fx-glow {
+  position: absolute;
+  translate: -50% 0;
+  overflow: hidden;
+  border-radius: 999px;
+}
+.fx-glow::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: calc(40px * var(--fx-scale));
+  top: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    0deg,
+    transparent,
+    color-mix(in oklab, var(--fx-color) 35%, white),
+    transparent
+  );
+  animation: fx-glow 1s cubic-bezier(0.4, 0, 0.3, 1) forwards;
+}
+@keyframes fx-glow {
+  to {
+    top: calc(-40px * var(--fx-scale));
+  }
+}
+.fx-train {
+  position: absolute;
+  translate: -50% 0;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 calc(60px * var(--fx-scale)),
+    color-mix(in oklab, var(--fx-color) 30%, white) calc(60px * var(--fx-scale))
+      calc(72px * var(--fx-scale))
+  );
+  animation: fx-train 1.2s linear infinite;
+}
+@keyframes fx-train {
+  from {
+    background-position-y: 0;
+  }
+  to {
+    background-position-y: calc(-72px * var(--fx-scale));
+  }
+}
+.fx-signal {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: var(--status-modified);
+  animation: fx-blink 1.1s steps(2, jump-none) infinite;
+}
+.fx-signal > i {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: calc(1.5px * var(--fx-scale)) solid var(--status-modified);
+  animation: fx-ring 1.1s ease-out infinite;
+}
+@keyframes fx-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.fx-wip {
+  position: absolute;
+  translate: -50% -50%;
+  animation: fx-spin 8s linear infinite;
+}
+@keyframes fx-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fx-flash,
+  .fx-ring,
+  .fx-ghost,
+  .fx-pulse,
+  .fx-glow::after,
+  .fx-train,
+  .fx-signal,
+  .fx-signal > i,
+  .fx-wip {
+    animation: none !important;
+  }
+}
+
 /* The native slider is tall and its look depends on the platform: a thin track and a small thumb. */
 .zoom-range {
   appearance: none;

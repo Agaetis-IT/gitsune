@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue";
 import { useFileMenu } from "@/composables/useFileMenu";
 import type { ChangeStatus, CommitDetail, FileChange, GraphRow } from "@/lib/api";
 import type { HostedRepo } from "@/lib/remoteUrl";
+import { diffBlocks } from "@/lib/diffBlocks";
 import { splitTickets } from "@/lib/tickets";
 
 const props = defineProps<{
@@ -62,15 +63,15 @@ const body = computed(() => {
 });
 
 const STATUS: Record<ChangeStatus, { letter: string; label: string; classes: string }> = {
-  added: { letter: "A", label: "Added", classes: "text-emerald-600 dark:text-emerald-400" },
-  modified: { letter: "M", label: "Modified", classes: "text-amber-600 dark:text-amber-400" },
-  deleted: { letter: "D", label: "Deleted", classes: "text-rose-600 dark:text-rose-400" },
-  renamed: { letter: "R", label: "Renamed", classes: "text-sky-600 dark:text-sky-400" },
-  copied: { letter: "C", label: "Copied", classes: "text-sky-600 dark:text-sky-400" },
+  added: { letter: "A", label: "Added", classes: "text-status-added" },
+  modified: { letter: "M", label: "Modified", classes: "text-status-modified" },
+  deleted: { letter: "D", label: "Deleted", classes: "text-status-deleted" },
+  renamed: { letter: "R", label: "Renamed", classes: "text-status-renamed" },
+  copied: { letter: "C", label: "Copied", classes: "text-status-renamed" },
   typeChanged: {
     letter: "T",
     label: "Type changed",
-    classes: "text-violet-600 dark:text-violet-400",
+    classes: "text-lane-05",
   },
 };
 
@@ -242,8 +243,24 @@ function split(path: string): { dir: string; name: string } {
                 v-else-if="file.additions !== null"
                 class="shrink-0 font-mono text-[10px] leading-none"
               >
-                <span class="text-emerald-600 dark:text-emerald-400">+{{ file.additions }}</span>
-                <span class="text-rose-600 dark:text-rose-400"> −{{ file.deletions }}</span>
+                <span class="text-status-added">+{{ file.additions }}</span>
+                <span class="text-status-deleted"> −{{ file.deletions }}</span>
+              </span>
+              <span
+                v-if="!file.binary && file.additions !== null"
+                class="flex shrink-0 gap-px"
+                aria-hidden="true"
+              >
+                <i
+                  v-for="(block, index) in diffBlocks(file.additions, file.deletions ?? 0)"
+                  :key="index"
+                  class="size-[7px] rounded-[2px]"
+                  :class="{
+                    'bg-status-added': block === 'added',
+                    'bg-status-deleted': block === 'deleted',
+                    'bg-muted-foreground/20': block === 'none',
+                  }"
+                />
               </span>
             </button>
           </li>

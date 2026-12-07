@@ -9,11 +9,12 @@ export interface PrBadge {
   id: number;
 }
 
-const RED = "#e5484d";
-const AMBER = "#d9930d";
-const GREEN = "#2f9e5b";
-const BLUE = "#3b82f6";
-const GRAY = "#8b8d98";
+// Theme colors, as CSS variables: the canvas of the graph resolves them (see `resolveColor`).
+const RED = "var(--destructive)";
+const AMBER = "var(--status-modified)";
+const GREEN = "var(--status-added)";
+const BLUE = "var(--status-renamed)";
+const GRAY = "var(--muted-foreground)";
 
 /** The colors of the pull request states, shared with the popup of the checks. */
 export const PR_COLORS = { red: RED, amber: AMBER, green: GREEN, blue: BLUE, gray: GRAY } as const;

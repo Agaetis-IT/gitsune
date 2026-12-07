@@ -1,17 +1,37 @@
-import type { GraphMeta, GraphRow, RefInfo } from "@/lib/api";
+import type { GraphMeta, GraphRow, Lane, RefInfo } from "@/lib/api";
 import { connectorPath, laneVerticalRange, visibleRows } from "./geometry";
 import type { PrBadge } from "../prStatus";
 import { drawIcon, type IconName } from "./icons";
 import { colX, type Density, type Metrics, rowCenterY, rowTop, unscaleMetrics } from "./metrics";
 import { contrastText, laneColor, type Palette } from "./palette";
+import { contrastRatio } from "@/lib/theme/types";
 import { initialsOf, isDarkBackground, personColor, personKey } from "./people";
 import { groupRefs, type RefGroup } from "./refGroups";
 
 export interface Theme {
+  /** The ground of the graph (the `card` color of the theme). */
   background: string;
   foreground: string;
   muted: string;
+  /** What is yours, now: the selected working tree row. */
+  brand: string;
+  /** The ground of the selected row. */
+  brandSubtle: string;
+  /** For the search matches. */
+  highlight: string;
   palette: Palette;
+  /** Values of CSS variables a color may name (`var(--status-added)`), see `resolveColor`. */
+  vars?: Readonly<Record<string, string>>;
+}
+
+/** The text color of the labels of the dark theme (the `night` of the brand). */
+const NIGHT = "#12162e";
+
+/** A color the canvas can draw with: a `var(--name)` is looked up in the theme. */
+export function resolveColor(color: string, theme: Theme): string {
+  const match = /^var\((--[\w-]+)\)$/.exec(color);
+  if (!match) return color;
+  return theme.vars?.[match[1]] ?? theme.foreground;
 }
 
 export interface DrawInput {
@@ -61,6 +81,51 @@ export interface DrawInput {
   prBadges?: ReadonlyMap<string, PrBadge>;
   /** Receives the position of every ref label drawn (for right-click hit testing). */
   pills?: PillRect[];
+  /**
+   * Receives the "you are here" dot of the HEAD label, which is then left for the caller to
+   * draw (animated, over the canvas). Without it the dot is drawn on the canvas.
+   */
+  heads?: HeadMarker[];
+  /** Receives where the stations and the working tree circle were drawn (screen positions). */
+  marks?: DrawMarks;
+  /** The working tree circle is drawn over the canvas (it turns): leave its dashed ring out. */
+  wipRingOver?: boolean;
+  /**
+   * A lane that leaves the commit of `row` (a merged branch) is drawn up to `progress` (0 to 1),
+   * from its far end toward that commit.
+   */
+  reveal?: { row: number; progress: number } | null;
+  /** Pulse of the rows still loading (0 to 1); they are drawn as grey placeholders. */
+  skeletonPulse?: number;
+}
+
+/** A station as drawn (screen position). */
+export interface StationMark {
+  row: number;
+  x: number;
+  y: number;
+  r: number;
+  color: string;
+}
+
+/** Where things were drawn, for the animations over the canvas (screen positions). */
+export interface DrawMarks {
+  stations: StationMark[];
+  /** The circle of the working tree row. */
+  wip: { x: number; y: number; r: number; lineW: number; color: string } | null;
+  /** Rows still loading were drawn as placeholders (their pulse needs more frames). */
+  skeleton?: boolean;
+}
+
+/** The "you are here" dot of the HEAD label (screen position), and the line to its station. */
+export interface HeadMarker {
+  x: number;
+  y: number;
+  color: string;
+  /** Opacity of the row (it fades with a highlight). */
+  alpha: number;
+  /** The line from the labels to the station; `null` when there is none in view. */
+  rail: { from: number; to: number } | null;
 }
 
 /** Whether a commit is in full: on the highlighted lane and by the focused author. */
@@ -81,6 +146,15 @@ export interface PillRect {
   badge?: { id: number; title: string };
   /** For the `+N` label: the labels it stands for, to list them when it is clicked. */
   more?: Array<{ label: string; ref: RefInfo }>;
+  /** The full names of the refs the label stands for (a branch and its remote copies). */
+  members?: string[];
+}
+
+/** The full names of the refs of a label. */
+function membersOf(group: RefGroup): string[] {
+  return [group.local, group.tag, group.stash, ...group.remotes.map((copy) => copy.ref)]
+    .filter((ref): ref is RefInfo => ref !== null)
+    .map((ref) => ref.fullName);
 }
 
 /** What a label says about where a branch is: "this computer, origin", "tag". */
@@ -100,6 +174,33 @@ export interface WipRow {
   /** Number of changed files. */
   count: number;
   selected: boolean;
+  /** The changed files by state; without it the row only says how many files changed. */
+  counts?: WipCounts;
+}
+
+/** Changed files of the working tree, by state (a file staged and modified again is in both). */
+export interface WipCounts {
+  staged: number;
+  modified: number;
+  untracked: number;
+  conflicted: number;
+}
+
+/** The states shown in the working tree row, in order, with the color of each. */
+const WIP_PARTS: Array<{ key: keyof WipCounts; label: string; color: string }> = [
+  { key: "conflicted", label: "conflicted", color: "var(--destructive)" },
+  { key: "staged", label: "staged", color: "var(--status-added)" },
+  { key: "modified", label: "modified", color: "var(--status-modified)" },
+  { key: "untracked", label: "untracked", color: "var(--status-renamed)" },
+];
+
+/** What the working tree row says: one part per state that has files. */
+export function wipParts(counts: WipCounts): Array<{ text: string; short: string; color: string }> {
+  return WIP_PARTS.filter(({ key }) => counts[key] > 0).map(({ key, label, color }) => ({
+    text: `${counts[key]} ${label}`,
+    short: `${counts[key]}`,
+    color,
+  }));
 }
 
 /** Opacity of what is not highlighted. */
@@ -107,9 +208,8 @@ const FADED_LANE = 0.18;
 /** Lines while an author is in focus. */
 const FOCUS_LANE = 0.45;
 const FADED_TEXT = 0.35;
-const MATCH_TINT = "#facc15";
 
-const FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+const FONT = "'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif";
 const dateFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric",
   month: "short",
@@ -136,11 +236,32 @@ export function draw(screen: DrawInput): void {
           topInset: screen.topInset / zoom,
           metrics: unscaleMetrics(screen.metrics, zoom),
           pills: screen.pills ? [] : undefined,
+          heads: screen.heads ? [] : undefined,
+          marks: screen.marks ? { stations: [], wip: null } : undefined,
         };
   paint(input, zoom);
   if (zoom !== 1 && screen.pills && input.pills) {
     for (const p of input.pills) {
       screen.pills.push({ ...p, x: p.x * zoom, y: p.y * zoom, w: p.w * zoom, h: p.h * zoom });
+    }
+  }
+  if (zoom !== 1 && screen.marks && input.marks) {
+    for (const st of input.marks.stations) {
+      screen.marks.stations.push({ ...st, x: st.x * zoom, y: st.y * zoom, r: st.r * zoom });
+    }
+    const wip = input.marks.wip;
+    screen.marks.wip = wip && {
+      ...wip,
+      x: wip.x * zoom,
+      y: wip.y * zoom,
+      r: wip.r * zoom,
+      lineW: wip.lineW * zoom,
+    };
+  }
+  if (zoom !== 1 && screen.heads && input.heads) {
+    for (const h of input.heads) {
+      const rail = h.rail && { from: h.rail.from * zoom, to: h.rail.to * zoom };
+      screen.heads.push({ ...h, x: h.x * zoom, y: h.y * zoom, rail });
     }
   }
 }
@@ -181,11 +302,9 @@ function drawWipRow(input: DrawInput, wip: WipRow): void {
   ctx.fillStyle = theme.background;
   ctx.fillRect(0, 0, width, height);
   if (wip.selected) {
-    ctx.globalAlpha = 0.1;
-    ctx.fillStyle = theme.foreground;
+    ctx.fillStyle = theme.brandSubtle;
     ctx.fillRect(0, 0, width, height);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = theme.foreground;
+    ctx.fillStyle = theme.brand;
     ctx.fillRect(0, 0, 3, height);
   }
   ctx.globalAlpha = 0.25;
@@ -211,8 +330,11 @@ function drawWipRow(input: DrawInput, wip: WipRow): void {
   ctx.beginPath();
   ctx.arc(x, y, m.stationR, 0, Math.PI * 2);
   ctx.fill();
-  ctx.stroke();
+  if (!input.wipRingOver) ctx.stroke();
   ctx.restore();
+  if (input.marks) {
+    input.marks.wip = { x, y, r: m.stationR, lineW: m.lineW * 0.7, color: theme.foreground };
+  }
 
   // Label.
   ctx.textBaseline = "middle";
@@ -220,10 +342,41 @@ function drawWipRow(input: DrawInput, wip: WipRow): void {
   ctx.font = `600 12px ${FONT}`;
   ctx.fillStyle = theme.foreground;
   ctx.fillText("Working tree", input.textX, y);
-  const label = wip.count === 0 ? "no changes" : `${wip.count} change${wip.count === 1 ? "" : "s"}`;
-  ctx.font = `11px ${FONT}`;
-  ctx.fillStyle = theme.muted;
-  ctx.fillText(label, input.textX + 92, y);
+  const start = input.textX + Math.max(92, ctx.measureText("Working tree").width + 12);
+  const parts = wip.counts ? wipParts(wip.counts) : [];
+  if (parts.length === 0) {
+    const label =
+      wip.count === 0 ? "no changes" : `${wip.count} change${wip.count === 1 ? "" : "s"}`;
+    ctx.font = `11px ${FONT}`;
+    ctx.fillStyle = theme.muted;
+    ctx.fillText(label, start, y);
+    return;
+  }
+  // One tinted label per state: a dot and the count, in the color of that state. When the full
+  // labels do not fit, only the counts are shown.
+  ctx.font = `600 11px ${FONT}`;
+  const h = Math.min(18, height - 8);
+  const widthOf = (text: string) => 8 + 6 + 5 + ctx.measureText(text).width + 8;
+  const fullWidth = parts.reduce((sum, part) => sum + widthOf(part.text) + 6, 0);
+  const compact = start + fullWidth > input.width - 8;
+  let px = start;
+  for (const part of parts) {
+    const color = resolveColor(part.color, theme);
+    const text = compact ? part.short : part.text;
+    const w = widthOf(text);
+    if (px + w > input.width - 8) break;
+    ctx.beginPath();
+    ctx.roundRect(px, y - h / 2, w, h, h / 2);
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(px + 8 + 3, y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillText(text, px + 8 + 6 + 5, y + 0.5);
+    px += w + 6;
+  }
 }
 
 type Range = { first: number; last: number };
@@ -251,13 +404,25 @@ function drawBands(input: DrawInput, range: Range): void {
   for (let row = range.first; row <= range.last; row++) {
     if (!input.matchRows.has(row)) continue;
     ctx.globalAlpha = 0.16;
-    ctx.fillStyle = MATCH_TINT;
+    ctx.fillStyle = theme.highlight;
     ctx.fillRect(0, rowTop(row, m) - scrollTop, width, m.rowH);
     ctx.globalAlpha = 1;
   }
   band(input.hoverRow, 0.05);
-  band(input.selectedRow, 0.1);
   band(input.compareRow ?? null, 0.1);
+  // The selected row: a ground in the color of its branch (its bar is drawn after the one of HEAD).
+  if (
+    input.selectedRow !== null &&
+    input.selectedRow >= range.first &&
+    input.selectedRow <= range.last
+  ) {
+    const row = input.getRow(input.selectedRow);
+    const lane = row ? input.meta.lanes[row.lane] : undefined;
+    ctx.globalAlpha = 0.2;
+    ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
+    ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, width, m.rowH);
+    ctx.globalAlpha = 1;
+  }
 
   // Where the user is: a tinted row with a bar in the color of its branch.
   if (input.headRow !== null && input.headRow >= range.first && input.headRow <= range.last) {
@@ -278,6 +443,7 @@ function drawBands(input: DrawInput, range: Range): void {
     input.selectedRow >= range.first &&
     input.selectedRow <= range.last
   ) {
+    // The bar takes the color of the branch of the row, so it never clashes with the lanes.
     const row = input.getRow(input.selectedRow);
     const lane = row ? input.meta.lanes[row.lane] : undefined;
     ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
@@ -321,10 +487,15 @@ function drawLanes(input: DrawInput, range: Range): void {
   const alphaOf = (laneId: number) =>
     highlight === null || laneId === highlight ? lineAlpha : FADED_LANE;
 
+  // A merged branch being revealed is drawn on its own, after the others.
+  const reveal = input.reveal ?? null;
+  const revealed = (lane: Lane | undefined) =>
+    reveal !== null && !!lane && lane.forked && lane.firstRow === reveal.row;
+
   for (const focusedPass of passes) {
     // Straight vertical parts of the lanes.
     for (const lane of meta.lanes) {
-      if (!inPass(lane.id, focusedPass)) continue;
+      if (!inPass(lane.id, focusedPass) || revealed(lane)) continue;
       const vertical = laneVerticalRange(lane);
       if (!vertical || vertical.to < range.first - 1 || vertical.from > range.last + 1) continue;
       const x = colX(lane.col, m);
@@ -343,7 +514,7 @@ function drawLanes(input: DrawInput, range: Range): void {
       if (!data) continue;
       for (const edge of data.edges) {
         const lane = meta.lanes[edge.lane];
-        if (!lane || !inPass(lane.id, focusedPass)) continue;
+        if (!lane || !inPass(lane.id, focusedPass) || revealed(lane)) continue;
         const left = Math.min(colX(edge.fromCol, m), colX(edge.toCol, m));
         const right = Math.max(colX(edge.fromCol, m), colX(edge.toCol, m));
         if (right < minX || left > maxX) continue;
@@ -360,6 +531,8 @@ function drawLanes(input: DrawInput, range: Range): void {
     }
   }
 
+  if (reveal) drawRevealed(input, reveal, revealed, alphaOf);
+
   // Stations on top of the lines.
   for (let row = range.first; row <= range.last; row++) {
     const data = input.getRow(row);
@@ -368,12 +541,20 @@ function drawLanes(input: DrawInput, range: Range): void {
     if (x < minX || x > maxX) continue;
     const lane = meta.lanes[data.lane];
     ctx.globalAlpha = inFocus(input, data) ? 1 : FADED_LANE;
+    input.marks?.stations.push({
+      row,
+      x: x + input.graphX - input.graphScrollX,
+      y: rowCenterY(row, m) - input.scrollTop + input.topInset,
+      r: m.stationR,
+      color: laneColor(theme.palette, lane?.color ?? null),
+    });
     drawStation(
       ctx,
       x,
       rowCenterY(row, m),
       laneColor(theme.palette, lane?.color ?? null),
       data.parents.length > 1,
+      isBranchTip(data),
       input,
       data.author,
     );
@@ -382,12 +563,77 @@ function drawLanes(input: DrawInput, range: Range): void {
   ctx.restore();
 }
 
+/**
+ * The lanes that leave the commit of `reveal.row`, drawn from their far end up to `progress` of
+ * their length: the merged branch running into its merge. The context is that of `drawLanes`.
+ */
+function drawRevealed(
+  input: DrawInput,
+  reveal: { row: number; progress: number },
+  revealed: (lane: Lane | undefined) => boolean,
+  alphaOf: (laneId: number) => number,
+): void {
+  const { ctx, meta, theme, metrics: m } = input;
+  const data = input.getRow(reveal.row);
+  if (!data) return;
+  for (const edge of data.edges) {
+    const lane = meta.lanes[edge.lane];
+    if (!lane || !revealed(lane)) continue;
+    const y = rowCenterY(reveal.row, m);
+    const path = connectorPath(edge, y, m);
+    const vertical = laneVerticalRange(lane);
+    const bottom = vertical ? rowCenterY(vertical.to, m) : y + m.rowH;
+    // Length of the connector (a straight part, a quarter turn, a straight part) and of the line.
+    const turn = Math.min(m.cornerR, Math.abs(colX(edge.toCol, m) - colX(edge.fromCol, m)), m.rowH);
+    const connector =
+      Math.abs(colX(edge.toCol, m) - colX(edge.fromCol, m)) -
+      turn +
+      (Math.PI / 2) * turn +
+      m.rowH -
+      turn;
+    const length = connector + Math.max(0, bottom - (y + m.rowH));
+    ctx.globalAlpha = alphaOf(lane.id);
+    ctx.strokeStyle = laneColor(theme.palette, lane.color);
+    ctx.setLineDash([length * reveal.progress, length + 1]);
+    ctx.lineDashOffset = -length * (1 - reveal.progress);
+    ctx.beginPath();
+    for (const command of path) {
+      if (command[0] === "M") ctx.moveTo(command[1], command[2]);
+      else if (command[0] === "L") ctx.lineTo(command[1], command[2]);
+      else ctx.quadraticCurveTo(command[1], command[2], command[3], command[4]);
+    }
+    ctx.lineTo(colX(edge.toCol, m), bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+  }
+}
+
+/** Whether a commit is the tip of a branch (local or remote): its station is the terminus. */
+function isBranchTip(data: GraphRow): boolean {
+  return data.refs.some((ref) => ref.kind === "local" || ref.kind === "remote");
+}
+
+/** Traces a station: a circle, or a square with rounded corners for the tip of a branch. */
+function stationPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  square: boolean,
+): void {
+  ctx.beginPath();
+  if (square) ctx.roundRect(x - radius, y - radius, radius * 2, radius * 2, radius * 0.45);
+  else ctx.arc(x, y, radius, 0, Math.PI * 2);
+}
+
 function drawStation(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   color: string,
   isMerge: boolean,
+  isTip: boolean,
   input: DrawInput,
   author: string,
 ): void {
@@ -395,20 +641,18 @@ function drawStation(
   if (isMerge) {
     // A merge is a plain dot in the color of its branch: no initials, no ring.
     ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(3.5, m.stationR * (input.initials ? 0.45 : 0.6)), 0, Math.PI * 2);
+    stationPath(ctx, x, y, Math.max(3.5, m.stationR * (input.initials ? 0.45 : 0.6)), isTip);
     ctx.fill();
     return;
   }
   if (input.initials) {
-    drawInitialsStation(ctx, x, y, color, false, input, author);
+    drawInitialsStation(ctx, x, y, color, isTip, input, author);
     return;
   }
   ctx.lineWidth = m.lineW * 0.7;
   ctx.fillStyle = theme.background;
   ctx.strokeStyle = color;
-  ctx.beginPath();
-  ctx.arc(x, y, m.stationR, 0, Math.PI * 2);
+  stationPath(ctx, x, y, m.stationR, isTip);
   ctx.fill();
   ctx.stroke();
   ctx.lineWidth = m.lineW;
@@ -416,14 +660,14 @@ function drawStation(
 
 /**
  * A station with the initials of its author on a color of their own; the ring keeps the color
- * of the branch. An interchange (a merge) has a second ring around it.
+ * of the branch. The tip of a branch is a square with rounded corners.
  */
 function drawInitialsStation(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   lane: string,
-  isMerge: boolean,
+  isTip: boolean,
   input: DrawInput,
   author: string,
 ): void {
@@ -432,20 +676,10 @@ function drawInitialsStation(
   const radius = m.stationR;
   const ring = Math.max(2, m.lineW * 0.6);
 
-  if (isMerge) {
-    ctx.lineWidth = ring * 0.7;
-    ctx.strokeStyle = lane;
-    ctx.fillStyle = theme.background;
-    ctx.beginPath();
-    ctx.arc(x, y, radius + ring + 1.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
   ctx.fillStyle = person.fill;
   ctx.strokeStyle = lane;
   ctx.lineWidth = ring;
-  ctx.beginPath();
-  ctx.arc(x, y, radius - ring / 2, 0, Math.PI * 2);
+  stationPath(ctx, x, y, radius - ring / 2, isTip);
   ctx.fill();
   ctx.stroke();
 
@@ -474,11 +708,19 @@ function drawText(input: DrawInput, range: Range): void {
     const data = input.getRow(row);
     const centerY = rowCenterY(row, m) - input.scrollTop;
     if (!data) {
-      // Rows still loading: a faint placeholder bar.
-      ctx.globalAlpha = 0.08;
+      // Rows still loading: grey bars of varied lengths, pulsing until the rows arrive.
+      ctx.globalAlpha = 0.06 + 0.06 * (input.skeletonPulse ?? 0);
       ctx.fillStyle = theme.foreground;
-      ctx.fillRect(input.textX, centerY - 4, Math.min(available * 0.5, 240), 8);
+      const bar = (x: number, w: number) => {
+        ctx.beginPath();
+        ctx.roundRect(x, centerY - 4, w, 8, 4);
+        ctx.fill();
+      };
+      const right = available > 520 ? 160 : 0;
+      bar(input.textX, Math.min(available - right - 12, 140 + ((row * 53) % 120)));
+      if (right) bar(width - 12 - 130, 130);
       ctx.globalAlpha = 1;
+      if (input.marks) input.marks.skeleton = true;
       continue;
     }
     ctx.globalAlpha = inFocus(input, data) ? 1 : FADED_TEXT;
@@ -559,11 +801,24 @@ function drawRefs(input: DrawInput, range: Range): void {
     const room = columnW - left - 8;
     let x = left;
     let shown = 0;
+    let head: HeadMarker | null = null;
     for (const group of groups) {
       const hidden = groups.length - shown;
       const reserve = hidden > 1 ? 34 : 0;
-      const label = pillLayout(ctx, group, room - (x - left) - reserve, input);
-      if (shown > 0 && label.width > room - (x - left) - reserve) break;
+      // HEAD: a "you are here" dot in the color of the lane, ahead of its label.
+      const dot = group.isHead ? HEAD_DOT_W : 0;
+      const label = pillLayout(ctx, group, room - (x + dot - left) - reserve, input);
+      if (shown > 0 && dot + label.width > room - (x - left) - reserve) break;
+      if (group.isHead) {
+        const cx = x + HEAD_DOT_W - 9;
+        if (input.heads) {
+          head = { x: cx, y: y + input.topInset, color, alpha: ctx.globalAlpha, rail: null };
+          input.heads.push(head);
+        } else {
+          drawHeadDot(ctx, cx, y, color);
+        }
+        x += HEAD_DOT_W;
+      }
       drawPill(ctx, group, label, x, y, height, color, input);
       if (label.badge) {
         // Before the label itself, so a click on the badge finds it first.
@@ -575,6 +830,7 @@ function drawRefs(input: DrawInput, range: Range): void {
           ref: group.primary,
           row,
           badge: { id: label.badge.id, title: label.badge.title },
+          members: membersOf(group),
         });
       }
       input.pills?.push({
@@ -584,6 +840,7 @@ function drawRefs(input: DrawInput, range: Range): void {
         h: height,
         ref: group.primary,
         row,
+        members: membersOf(group),
       });
       x += label.width + 4;
       shown++;
@@ -608,6 +865,7 @@ function drawRefs(input: DrawInput, range: Range): void {
         ref: groups[shown].primary,
         row,
         more: groups.slice(shown).map((g) => ({ label: describeGroup(g), ref: g.primary })),
+        members: groups.slice(shown).flatMap(membersOf),
       });
       x += w + 4;
     }
@@ -622,6 +880,7 @@ function drawRefs(input: DrawInput, range: Range): void {
       ctx.moveTo(x - 2, y);
       ctx.lineTo(toX, y);
       ctx.stroke();
+      if (head) head.rail = { from: x - 2, to: toX };
     }
   }
   ctx.globalAlpha = 1;
@@ -668,6 +927,23 @@ function pillLayout(
   return { text, width: fixed + ctx.measureText(text).width, icons, badge };
 }
 
+/** Room taken by the dot ahead of the HEAD label. */
+const HEAD_DOT_W = 14;
+
+/** The "you are here" dot: a solid core in a soft halo of the same color. */
+function drawHeadDot(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string): void {
+  const alpha = ctx.globalAlpha;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha * 0.3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawPill(
   ctx: CanvasRenderingContext2D,
   group: RefGroup,
@@ -684,14 +960,24 @@ function drawPill(
   ctx.roundRect(x, top, layout.width, height, height / 2);
   let ink: string;
   if (group.local) {
-    ctx.fillStyle = color;
-    ctx.fill();
-    if (group.isHead) {
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.foreground;
+    if (isDarkBackground(theme.background)) {
+      // Dark: a plain label in the color of the lane, with night text when it reads.
+      ctx.fillStyle = color;
+      ctx.fill();
+      ink = contrastRatio(color, NIGHT) >= 4.5 ? NIGHT : contrastText(color);
+    } else {
+      // Light: some lanes carry neither white nor dark text, so a tint with a full outline.
+      ctx.fillStyle = theme.background;
+      ctx.fill();
+      ctx.globalAlpha = 0.14;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = color;
       ctx.stroke();
+      ink = theme.foreground;
     }
-    ink = contrastText(color);
   } else if (group.tag || group.stash) {
     ctx.lineWidth = 1;
     ctx.strokeStyle = theme.muted;
@@ -724,7 +1010,7 @@ function drawPill(
     ctx.arc(cx, y, 7, 0, Math.PI * 2);
     ctx.fillStyle = theme.background;
     ctx.fill();
-    drawIcon(ctx, layout.badge.icon, cx, y, 10, layout.badge.color);
+    drawIcon(ctx, layout.badge.icon, cx, y, 10, resolveColor(layout.badge.color, theme));
   }
 }
 

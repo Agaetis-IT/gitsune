@@ -26,14 +26,14 @@ function split(message: string): { kind: string; step: string; detail: string } 
 /** A color per kind of move, as the chip and the dot of the entry. */
 const TONES: Record<string, { chip: string; dot: string }> = {
   commit: {
-    chip: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-    dot: "bg-emerald-500",
+    chip: "bg-status-added/15 text-status-added",
+    dot: "bg-status-added",
   },
-  checkout: { chip: "bg-sky-500/15 text-sky-700 dark:text-sky-300", dot: "bg-sky-500" },
-  merge: { chip: "bg-violet-500/15 text-violet-700 dark:text-violet-300", dot: "bg-violet-500" },
-  rebase: { chip: "bg-amber-500/15 text-amber-700 dark:text-amber-300", dot: "bg-amber-500" },
-  reset: { chip: "bg-rose-500/15 text-rose-700 dark:text-rose-300", dot: "bg-rose-500" },
-  pull: { chip: "bg-teal-500/15 text-teal-700 dark:text-teal-300", dot: "bg-teal-500" },
+  checkout: { chip: "bg-status-renamed/15 text-status-renamed", dot: "bg-status-renamed" },
+  merge: { chip: "bg-lane-05/15 text-lane-05", dot: "bg-lane-05" },
+  rebase: { chip: "bg-status-modified/15 text-status-modified", dot: "bg-status-modified" },
+  reset: { chip: "bg-destructive/15 text-destructive", dot: "bg-destructive" },
+  pull: { chip: "bg-lane-08/15 text-lane-08", dot: "bg-lane-08" },
 };
 const NEUTRAL = { chip: "bg-muted text-muted-foreground", dot: "bg-muted-foreground/60" };
 const toneOf = (kind: string) => TONES[kind.toLowerCase()] ?? NEUTRAL;
@@ -41,7 +41,7 @@ const toneOf = (kind: string) => TONES[kind.toLowerCase()] ?? NEUTRAL;
 
 <template>
   <aside
-    class="bg-background absolute top-0 right-0 z-40 flex h-full w-[28rem] max-w-full flex-col border-l shadow-lg"
+    class="bg-background absolute top-0 right-0 z-40 flex h-full w-[28rem] max-w-full flex-col border-l shadow-dialog"
     aria-label="History of positions"
   >
     <header class="flex items-center gap-2 border-b px-3 py-2">

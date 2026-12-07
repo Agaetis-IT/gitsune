@@ -176,11 +176,13 @@ describe("color helpers", () => {
 });
 
 describe("syntax colors", () => {
-  const base = BUILTIN_THEMES[0];
+  /** A built-in theme that sets no syntax colors of its own. */
+  const base = BUILTIN_THEMES.find((t) => t.id === "default")!;
 
   it("are drawn from the lane colors when a theme sets none", () => {
     for (const theme of BUILTIN_THEMES) {
       for (const mode of ["light", "dark"] as const) {
+        if (theme[mode].syntax) continue;
         const colors = syntaxOf(theme[mode]);
         for (const token of SYNTAX_TOKENS) expect(isColor(colors[token]), token).toBe(true);
         // Comments use the muted text color.

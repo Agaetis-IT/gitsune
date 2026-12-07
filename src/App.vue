@@ -541,6 +541,8 @@ function goToHead() {
 
 // The graph goes to HEAD when a repository is opened and whenever HEAD moves (a checkout, a
 // commit, a pull, a rebase); a refresh that only adds commits elsewhere leaves the view alone.
+// HEAD is selected too, unless the working tree is: a commit or an undo made from its panel keeps
+// it, whenever the refresh that moves HEAD arrives.
 const centeredOn = new Map<string, string>();
 watch(
   () => [activeId.value, headRef.value?.target ?? null, headRow.value] as const,
@@ -549,7 +551,8 @@ watch(
     if (centeredOn.get(id) === target) return;
     centeredOn.set(id, target);
     await nextTick();
-    graph.value?.focusRow(row);
+    // HEAD has its own animation when it moves: no glide nor wave here.
+    graph.value?.focusRow(row, { animate: false, select: !active.value?.wip });
   },
   { flush: "post" },
 );
@@ -596,7 +599,14 @@ const wipRow = computed<WipRow | null>(() => {
     ...tab.status.unstaged.map((e) => e.path),
     ...tab.status.conflicted.map((e) => e.path),
   ]);
-  return { col, count: paths.size, selected: tab.wip };
+  const unstaged = tab.status.unstaged;
+  const counts = {
+    staged: tab.status.staged.length,
+    modified: unstaged.filter((e) => e.state !== "untracked").length,
+    untracked: unstaged.filter((e) => e.state === "untracked").length,
+    conflicted: tab.status.conflicted.length,
+  };
+  return { col, count: paths.size, selected: tab.wip, counts };
 });
 
 /** The right panel shows the working tree when its row is selected, and also when there is no
@@ -1046,7 +1056,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                 <span class="inline-flex min-w-0 items-center gap-1.5">
                   <span
                     class="size-2 shrink-0 rounded-full"
-                    :class="active.status.behind ? 'bg-amber-500' : 'bg-emerald-500'"
+                    :class="active.status.behind ? 'bg-status-modified' : 'bg-status-added'"
                   />
                   <span class="truncate" :title="active.status.upstream ?? undefined">
                     {{ active.status.upstream ?? "no upstream" }}
@@ -1056,7 +1066,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
                   v-if="active.status.upstream"
                   class="bg-muted shrink-0 rounded-full border px-2 font-medium tabular-nums"
                   :class="{
-                    'border-amber-500/40 text-amber-600 dark:text-amber-400': active.status.behind,
+                    'border-status-modified/40 text-status-modified': active.status.behind,
                   }"
                   title="Commits to send, commits to bring in"
                 >
@@ -1066,7 +1076,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
               <span v-if="active.loading">Updating the graph…</span>
               <span
                 v-if="active.readOnly"
-                class="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 text-amber-600 dark:text-amber-400"
+                class="inline-flex items-center gap-1 rounded-full border border-status-modified/40 bg-status-modified/10 px-2 text-status-modified"
                 title="Read-only mode is on: nothing can be changed."
               >
                 <Lock class="size-3" /> read-only
@@ -1219,7 +1229,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             v-if="searchOpen"
             :key="active.id"
             ref="searchBar"
-            class="absolute top-2 right-6 z-30 shadow-md"
+            class="absolute top-2 right-6 z-30 shadow-popover"
             :query="active.search.query"
             :mode="active.searchMode"
             :total="active.search.total"
@@ -1251,6 +1261,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             :pr-badges="activePrBadges"
             :focus-author="active.focusAuthor"
             :compare-row="active.compareBase?.row ?? null"
+            :busy="active.remote !== null && ['fetch', 'pull', 'push'].includes(active.remote.kind)"
+            :alert="!!active.status?.operation || (active.status?.conflicted.length ?? 0) > 0"
+            :merged-commit="active.lastMerge"
             @pr-click="onPrBadge($event.id, $event.x, $event.y)"
             @update:density="graphSettings.setDensity"
             @update:zoom="graphSettings.setZoom"
@@ -1269,8 +1282,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           />
           <button
             v-if="headSide"
-            class="bg-primary text-primary-foreground absolute left-1/2 z-10 -translate-x-1/2 rounded-full px-3 py-1 text-xs shadow-md"
-            :class="headSide === 'above' ? 'top-12' : 'bottom-3'"
+            class="bg-primary text-primary-foreground absolute right-5 z-10 rounded-full px-3 py-1 text-xs shadow-popover"
+            :class="headSide === 'above' ? 'top-[4.25rem]' : 'bottom-10'"
             :title="`You are on ${headLabel}: click to go there`"
             @click="goToHead"
           >

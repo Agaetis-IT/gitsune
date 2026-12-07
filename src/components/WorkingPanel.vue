@@ -40,15 +40,15 @@ const { openFileMenu } = useFileMenu();
 const SUMMARY_SOFT_LIMIT = 72;
 
 const STATE: Record<FileState, { letter: string; label: string; classes: string }> = {
-  added: { letter: "A", label: "Added", classes: "text-emerald-600 dark:text-emerald-400" },
-  modified: { letter: "M", label: "Modified", classes: "text-amber-600 dark:text-amber-400" },
-  deleted: { letter: "D", label: "Deleted", classes: "text-rose-600 dark:text-rose-400" },
-  renamed: { letter: "R", label: "Renamed", classes: "text-sky-600 dark:text-sky-400" },
-  copied: { letter: "C", label: "Copied", classes: "text-sky-600 dark:text-sky-400" },
+  added: { letter: "A", label: "Added", classes: "text-status-added" },
+  modified: { letter: "M", label: "Modified", classes: "text-status-modified" },
+  deleted: { letter: "D", label: "Deleted", classes: "text-status-deleted" },
+  renamed: { letter: "R", label: "Renamed", classes: "text-status-renamed" },
+  copied: { letter: "C", label: "Copied", classes: "text-status-renamed" },
   typeChanged: {
     letter: "T",
     label: "Type changed",
-    classes: "text-violet-600 dark:text-violet-400",
+    classes: "text-lane-05",
   },
   untracked: { letter: "U", label: "Untracked", classes: "text-muted-foreground" },
 };
@@ -326,7 +326,7 @@ function onMessageKeydown(event: KeyboardEvent) {
           class="mx-2.5 my-2 overflow-hidden rounded-lg border transition-shadow"
           :class="{
             'border-primary ring-primary/25 ring-2': overArea === section.area,
-            'bg-emerald-500/5': section.area === 'staged',
+            'bg-status-added/5': section.area === 'staged',
           }"
           :aria-label="section.title"
           @dragover="onDragOver(section.area, $event)"
@@ -443,8 +443,8 @@ function onMessageKeydown(event: KeyboardEvent) {
             </span>
           </div>
           <div class="bg-muted flex h-1.5 overflow-hidden rounded-full" aria-hidden="true">
-            <i class="block h-full bg-emerald-500" :style="{ width: `${meter.full}%` }" />
-            <i class="block h-full bg-emerald-500/45" :style="{ width: `${meter.partial}%` }" />
+            <i class="block h-full bg-status-added" :style="{ width: `${meter.full}%` }" />
+            <i class="block h-full bg-status-added/45" :style="{ width: `${meter.partial}%` }" />
           </div>
         </div>
         <div class="flex items-center gap-1.5 border-b px-2.5 py-2">
