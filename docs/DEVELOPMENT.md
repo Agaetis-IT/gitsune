@@ -1,6 +1,6 @@
 # Developing Gitsune
 
-Tauri 2 (Rust) + Vue 3 + TypeScript + Tailwind + shadcn-vue. All design decisions, measurements and the milestone plan are in [SPEC.md](../SPEC.md).
+Tauri 2 (Rust) + Vue 3 + TypeScript + Tailwind + shadcn-vue. What the application does, and the decisions behind it, is in [SPEC.md](../SPEC.md).
 
 ## Requirements
 
@@ -19,7 +19,7 @@ bun run package          # release build: .app and .dmg under src-tauri/target/r
 
 In the plain browser mode the app shows a small invented repository. In the browser console, `__simulateRepoChange()` adds a commit on top, like the file watcher does for a real repository.
 
-The release build is not signed or notarized: it runs on the machine that built it; to share it, sign it first. A tag `vX.Y.Z` (or a manual run) makes the CI package for macOS, Linux and Windows; Linux and Windows are experimental, see section 22 of the SPEC.
+The release build is not signed or notarized: it runs on the machine that built it; to share it, sign it first. A tag `vX.Y.Z` (or a manual run) makes the CI package for macOS, Linux and Windows; Linux and Windows are experimental, see _Other systems: Linux and Windows_ in the SPEC.
 
 ## Large repositories
 

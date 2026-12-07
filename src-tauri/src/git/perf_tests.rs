@@ -1,4 +1,4 @@
-//! Targets of the editing milestones (see SPEC §12.6): `git status` and staging on a large
+//! Targets of the editing work (see *Large repositories* in SPEC.md): `git status` and staging on a large
 //! working tree, and never more than one `git status` at a time.
 
 use std::fs;
@@ -52,8 +52,8 @@ fn big_working_tree(files: usize) -> TempDir {
     tmp
 }
 
-/// `cargo test --release perf_ -- --ignored --nocapture`: prints the timings that SPEC §12.6
-/// compares with its targets (status under 300 ms, staging under 150 ms).
+/// `cargo test --release perf_ -- --ignored --nocapture`: prints the timings that SPEC.md
+/// (*Large repositories*) compares with its targets (status under 300 ms, staging under 150 ms).
 #[test]
 #[ignore = "builds a repository of 100,000 files: slow, run on demand"]
 fn perf_status_and_staging_on_100k_files() {
