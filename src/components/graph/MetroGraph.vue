@@ -315,6 +315,39 @@ const trainSpan = computed(() => {
 const signal = computed(() =>
   props.alert && props.headRow !== null ? (stationAt.value.get(props.headRow) ?? null) : null,
 );
+/**
+ * Marks along the scrollbar: HEAD, the selection, search results and the tips of local branches,
+ * at most one per pixel row of the track (the most important kind wins).
+ */
+const scrollMarks = computed(() => {
+  const total = props.meta.total;
+  const trackH = viewH.value - inset.value;
+  if (total === 0 || trackH < 40 || contentH.value <= viewH.value) return [];
+  type Mark = { row: number; kind: "head" | "selected" | "match" | "tip"; title: string };
+  const rank = { head: 0, selected: 1, match: 2, tip: 3 };
+  const byPixel = new Map<number, Mark & { y: number }>();
+  const add = (mark: Mark) => {
+    const y = Math.round((mark.row / total) * (trackH - 4));
+    const there = byPixel.get(y);
+    if (!there || rank[mark.kind] < rank[there.kind]) byPixel.set(y, { ...mark, y });
+  };
+  for (const ref of props.meta.refs) {
+    if (ref.kind === "local" && !ref.isHead) add({ row: ref.row, kind: "tip", title: ref.name });
+  }
+  for (const row of props.matches) add({ row, kind: "match", title: "Search result" });
+  if (props.selected !== null)
+    add({ row: props.selected, kind: "selected", title: "Selected commit" });
+  const head = props.meta.refs.find((ref) => ref.isHead);
+  if (props.headRow !== null)
+    add({ row: props.headRow, kind: "head", title: `HEAD${head ? ` · ${head.name}` : ""}` });
+  return [...byPixel.values()];
+});
+const headLaneColor = computed(() => {
+  const head = props.meta.refs.find((ref) => ref.isHead);
+  const lane = head ? props.meta.lanes[head.lane] : undefined;
+  return laneColor(appTheme.palette.value, lane?.color ?? null);
+});
+
 /** The working tree circle turns while there are changes. */
 const wipTurning = computed(() => (props.wip?.count ?? 0) > 0);
 const pulseRects = computed(() =>
@@ -591,10 +624,13 @@ function render() {
     marks: drawn,
     wipRingOver: wipTurning.value,
     reveal,
+    skeletonPulse: (Math.sin(performance.now() / 260) + 1) / 2,
   });
   lastPills = pills;
   pillMarks.value = pills;
   marks.value = drawn;
+  // Rows still loading pulse: draw again on the next frame until they are in.
+  if (drawn.skeleton && !prefersReducedMotion()) scheduleDraw();
   setHeadMarker(heads[0] ?? null);
 }
 
@@ -1291,6 +1327,33 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
           </div>
         </div>
         <div
+          v-if="scrollMarks.length"
+          class="pointer-events-none absolute"
+          :style="{
+            top: `${inset}px`,
+            left: `${viewW - 10}px`,
+            width: '10px',
+            height: `${Math.max(0, viewH - inset)}px`,
+          }"
+        >
+          <button
+            v-for="mark in scrollMarks"
+            :key="`${mark.kind}:${mark.row}`"
+            type="button"
+            class="scroll-mark pointer-events-auto"
+            :class="`scroll-mark-${mark.kind}`"
+            :style="{
+              top: `${mark.y}px`,
+              ...(mark.kind === 'head' ? { background: headLaneColor } : {}),
+            }"
+            :title="mark.title"
+            :aria-label="`Go to ${mark.title}`"
+            tabindex="-1"
+            @click.stop="focusRow(mark.row)"
+            @pointerdown.stop
+          />
+        </div>
+        <div
           v-if="wipTurning && marks.wip"
           class="pointer-events-none absolute top-0 overflow-hidden"
           :style="{ left: `${graphX}px`, width: `${graphViewportW}px`, height: `${inset}px` }"
@@ -1523,6 +1586,38 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
   .head-rail::after {
     animation: none !important;
   }
+}
+
+/* Marks along the scrollbar. */
+.scroll-mark {
+  position: absolute;
+  right: 2px;
+  width: 6px;
+  height: 3px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+.scroll-mark:hover {
+  width: 10px;
+  right: 0;
+}
+.scroll-mark-head {
+  height: 4px;
+  width: 8px;
+  right: 1px;
+}
+.scroll-mark-selected {
+  background: var(--foreground);
+  height: 2px;
+}
+.scroll-mark-match {
+  background: var(--status-modified);
+}
+.scroll-mark-tip {
+  background: var(--muted-foreground);
+  opacity: 0.6;
+  height: 2px;
+  width: 4px;
 }
 
 /* ---- Animations of the graph (sizes follow its zoom through --fx-scale) ---- */

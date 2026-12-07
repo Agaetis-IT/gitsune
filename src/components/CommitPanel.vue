@@ -4,6 +4,7 @@ import { computed, ref, watch } from "vue";
 import { useFileMenu } from "@/composables/useFileMenu";
 import type { ChangeStatus, CommitDetail, FileChange, GraphRow } from "@/lib/api";
 import type { HostedRepo } from "@/lib/remoteUrl";
+import { diffBlocks } from "@/lib/diffBlocks";
 import { splitTickets } from "@/lib/tickets";
 
 const props = defineProps<{
@@ -244,6 +245,22 @@ function split(path: string): { dir: string; name: string } {
               >
                 <span class="text-status-added">+{{ file.additions }}</span>
                 <span class="text-status-deleted"> −{{ file.deletions }}</span>
+              </span>
+              <span
+                v-if="!file.binary && file.additions !== null"
+                class="flex shrink-0 gap-px"
+                aria-hidden="true"
+              >
+                <i
+                  v-for="(block, index) in diffBlocks(file.additions, file.deletions ?? 0)"
+                  :key="index"
+                  class="size-[7px] rounded-[2px]"
+                  :class="{
+                    'bg-status-added': block === 'added',
+                    'bg-status-deleted': block === 'deleted',
+                    'bg-muted-foreground/20': block === 'none',
+                  }"
+                />
               </span>
             </button>
           </li>

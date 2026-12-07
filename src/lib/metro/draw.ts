@@ -95,6 +95,8 @@ export interface DrawInput {
    * from its far end toward that commit.
    */
   reveal?: { row: number; progress: number } | null;
+  /** Pulse of the rows still loading (0 to 1); they are drawn as grey placeholders. */
+  skeletonPulse?: number;
 }
 
 /** A station as drawn (screen position). */
@@ -111,6 +113,8 @@ export interface DrawMarks {
   stations: StationMark[];
   /** The circle of the working tree row. */
   wip: { x: number; y: number; r: number; lineW: number; color: string } | null;
+  /** Rows still loading were drawn as placeholders (their pulse needs more frames). */
+  skeleton?: boolean;
 }
 
 /** The "you are here" dot of the HEAD label (screen position), and the line to its station. */
@@ -170,6 +174,33 @@ export interface WipRow {
   /** Number of changed files. */
   count: number;
   selected: boolean;
+  /** The changed files by state; without it the row only says how many files changed. */
+  counts?: WipCounts;
+}
+
+/** Changed files of the working tree, by state (a file staged and modified again is in both). */
+export interface WipCounts {
+  staged: number;
+  modified: number;
+  untracked: number;
+  conflicted: number;
+}
+
+/** The states shown in the working tree row, in order, with the color of each. */
+const WIP_PARTS: Array<{ key: keyof WipCounts; label: string; color: string }> = [
+  { key: "conflicted", label: "conflicted", color: "var(--destructive)" },
+  { key: "staged", label: "staged", color: "var(--status-added)" },
+  { key: "modified", label: "modified", color: "var(--status-modified)" },
+  { key: "untracked", label: "untracked", color: "var(--status-renamed)" },
+];
+
+/** What the working tree row says: one part per state that has files. */
+export function wipParts(counts: WipCounts): Array<{ text: string; short: string; color: string }> {
+  return WIP_PARTS.filter(({ key }) => counts[key] > 0).map(({ key, label, color }) => ({
+    text: `${counts[key]} ${label}`,
+    short: `${counts[key]}`,
+    color,
+  }));
 }
 
 /** Opacity of what is not highlighted. */
@@ -311,10 +342,41 @@ function drawWipRow(input: DrawInput, wip: WipRow): void {
   ctx.font = `600 12px ${FONT}`;
   ctx.fillStyle = theme.foreground;
   ctx.fillText("Working tree", input.textX, y);
-  const label = wip.count === 0 ? "no changes" : `${wip.count} change${wip.count === 1 ? "" : "s"}`;
-  ctx.font = `11px ${FONT}`;
-  ctx.fillStyle = theme.muted;
-  ctx.fillText(label, input.textX + 92, y);
+  const start = input.textX + Math.max(92, ctx.measureText("Working tree").width + 12);
+  const parts = wip.counts ? wipParts(wip.counts) : [];
+  if (parts.length === 0) {
+    const label =
+      wip.count === 0 ? "no changes" : `${wip.count} change${wip.count === 1 ? "" : "s"}`;
+    ctx.font = `11px ${FONT}`;
+    ctx.fillStyle = theme.muted;
+    ctx.fillText(label, start, y);
+    return;
+  }
+  // One tinted label per state: a dot and the count, in the color of that state. When the full
+  // labels do not fit, only the counts are shown.
+  ctx.font = `600 11px ${FONT}`;
+  const h = Math.min(18, height - 8);
+  const widthOf = (text: string) => 8 + 6 + 5 + ctx.measureText(text).width + 8;
+  const fullWidth = parts.reduce((sum, part) => sum + widthOf(part.text) + 6, 0);
+  const compact = start + fullWidth > input.width - 8;
+  let px = start;
+  for (const part of parts) {
+    const color = resolveColor(part.color, theme);
+    const text = compact ? part.short : part.text;
+    const w = widthOf(text);
+    if (px + w > input.width - 8) break;
+    ctx.beginPath();
+    ctx.roundRect(px, y - h / 2, w, h, h / 2);
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(px + 8 + 3, y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillText(text, px + 8 + 6 + 5, y + 0.5);
+    px += w + 6;
+  }
 }
 
 type Range = { first: number; last: number };
@@ -488,6 +550,7 @@ function drawLanes(input: DrawInput, range: Range): void {
       rowCenterY(row, m),
       laneColor(theme.palette, lane?.color ?? null),
       data.parents.length > 1,
+      isBranchTip(data),
       input,
       data.author,
     );
@@ -542,12 +605,31 @@ function drawRevealed(
   }
 }
 
+/** Whether a commit is the tip of a branch (local or remote): its station is the terminus. */
+function isBranchTip(data: GraphRow): boolean {
+  return data.refs.some((ref) => ref.kind === "local" || ref.kind === "remote");
+}
+
+/** Traces a station: a circle, or a square with rounded corners for the tip of a branch. */
+function stationPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  square: boolean,
+): void {
+  ctx.beginPath();
+  if (square) ctx.roundRect(x - radius, y - radius, radius * 2, radius * 2, radius * 0.45);
+  else ctx.arc(x, y, radius, 0, Math.PI * 2);
+}
+
 function drawStation(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   color: string,
   isMerge: boolean,
+  isTip: boolean,
   input: DrawInput,
   author: string,
 ): void {
@@ -555,20 +637,18 @@ function drawStation(
   if (isMerge) {
     // A merge is a plain dot in the color of its branch: no initials, no ring.
     ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(3.5, m.stationR * (input.initials ? 0.45 : 0.6)), 0, Math.PI * 2);
+    stationPath(ctx, x, y, Math.max(3.5, m.stationR * (input.initials ? 0.45 : 0.6)), isTip);
     ctx.fill();
     return;
   }
   if (input.initials) {
-    drawInitialsStation(ctx, x, y, color, false, input, author);
+    drawInitialsStation(ctx, x, y, color, isTip, input, author);
     return;
   }
   ctx.lineWidth = m.lineW * 0.7;
   ctx.fillStyle = theme.background;
   ctx.strokeStyle = color;
-  ctx.beginPath();
-  ctx.arc(x, y, m.stationR, 0, Math.PI * 2);
+  stationPath(ctx, x, y, m.stationR, isTip);
   ctx.fill();
   ctx.stroke();
   ctx.lineWidth = m.lineW;
@@ -576,14 +656,14 @@ function drawStation(
 
 /**
  * A station with the initials of its author on a color of their own; the ring keeps the color
- * of the branch. An interchange (a merge) has a second ring around it.
+ * of the branch. The tip of a branch is a square with rounded corners.
  */
 function drawInitialsStation(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   lane: string,
-  isMerge: boolean,
+  isTip: boolean,
   input: DrawInput,
   author: string,
 ): void {
@@ -592,20 +672,10 @@ function drawInitialsStation(
   const radius = m.stationR;
   const ring = Math.max(2, m.lineW * 0.6);
 
-  if (isMerge) {
-    ctx.lineWidth = ring * 0.7;
-    ctx.strokeStyle = lane;
-    ctx.fillStyle = theme.background;
-    ctx.beginPath();
-    ctx.arc(x, y, radius + ring + 1.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
   ctx.fillStyle = person.fill;
   ctx.strokeStyle = lane;
   ctx.lineWidth = ring;
-  ctx.beginPath();
-  ctx.arc(x, y, radius - ring / 2, 0, Math.PI * 2);
+  stationPath(ctx, x, y, radius - ring / 2, isTip);
   ctx.fill();
   ctx.stroke();
 
@@ -634,11 +704,19 @@ function drawText(input: DrawInput, range: Range): void {
     const data = input.getRow(row);
     const centerY = rowCenterY(row, m) - input.scrollTop;
     if (!data) {
-      // Rows still loading: a faint placeholder bar.
-      ctx.globalAlpha = 0.08;
+      // Rows still loading: grey bars of varied lengths, pulsing until the rows arrive.
+      ctx.globalAlpha = 0.06 + 0.06 * (input.skeletonPulse ?? 0);
       ctx.fillStyle = theme.foreground;
-      ctx.fillRect(input.textX, centerY - 4, Math.min(available * 0.5, 240), 8);
+      const bar = (x: number, w: number) => {
+        ctx.beginPath();
+        ctx.roundRect(x, centerY - 4, w, 8, 4);
+        ctx.fill();
+      };
+      const right = available > 520 ? 160 : 0;
+      bar(input.textX, Math.min(available - right - 12, 140 + ((row * 53) % 120)));
+      if (right) bar(width - 12 - 130, 130);
       ctx.globalAlpha = 1;
+      if (input.marks) input.marks.skeleton = true;
       continue;
     }
     ctx.globalAlpha = inFocus(input, data) ? 1 : FADED_TEXT;
