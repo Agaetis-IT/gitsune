@@ -81,6 +81,22 @@ export interface DrawInput {
   prBadges?: ReadonlyMap<string, PrBadge>;
   /** Receives the position of every ref label drawn (for right-click hit testing). */
   pills?: PillRect[];
+  /**
+   * Receives the "you are here" dot of the HEAD label, which is then left for the caller to
+   * draw (animated, over the canvas). Without it the dot is drawn on the canvas.
+   */
+  heads?: HeadMarker[];
+}
+
+/** The "you are here" dot of the HEAD label (screen position), and the line to its station. */
+export interface HeadMarker {
+  x: number;
+  y: number;
+  color: string;
+  /** Opacity of the row (it fades with a highlight). */
+  alpha: number;
+  /** The line from the labels to the station; `null` when there is none in view. */
+  rail: { from: number; to: number } | null;
 }
 
 /** Whether a commit is in full: on the highlighted lane and by the focused author. */
@@ -155,11 +171,18 @@ export function draw(screen: DrawInput): void {
           topInset: screen.topInset / zoom,
           metrics: unscaleMetrics(screen.metrics, zoom),
           pills: screen.pills ? [] : undefined,
+          heads: screen.heads ? [] : undefined,
         };
   paint(input, zoom);
   if (zoom !== 1 && screen.pills && input.pills) {
     for (const p of input.pills) {
       screen.pills.push({ ...p, x: p.x * zoom, y: p.y * zoom, w: p.w * zoom, h: p.h * zoom });
+    }
+  }
+  if (zoom !== 1 && screen.heads && input.heads) {
+    for (const h of input.heads) {
+      const rail = h.rail && { from: h.rail.from * zoom, to: h.rail.to * zoom };
+      screen.heads.push({ ...h, x: h.x * zoom, y: h.y * zoom, rail });
     }
   }
 }
@@ -585,6 +608,7 @@ function drawRefs(input: DrawInput, range: Range): void {
     const room = columnW - left - 8;
     let x = left;
     let shown = 0;
+    let head: HeadMarker | null = null;
     for (const group of groups) {
       const hidden = groups.length - shown;
       const reserve = hidden > 1 ? 34 : 0;
@@ -593,7 +617,13 @@ function drawRefs(input: DrawInput, range: Range): void {
       const label = pillLayout(ctx, group, room - (x + dot - left) - reserve, input);
       if (shown > 0 && dot + label.width > room - (x - left) - reserve) break;
       if (group.isHead) {
-        drawHeadDot(ctx, x + HEAD_DOT_W - 9, y, color);
+        const cx = x + HEAD_DOT_W - 9;
+        if (input.heads) {
+          head = { x: cx, y: y + input.topInset, color, alpha: ctx.globalAlpha, rail: null };
+          input.heads.push(head);
+        } else {
+          drawHeadDot(ctx, cx, y, color);
+        }
         x += HEAD_DOT_W;
       }
       drawPill(ctx, group, label, x, y, height, color, input);
@@ -654,6 +684,7 @@ function drawRefs(input: DrawInput, range: Range): void {
       ctx.moveTo(x - 2, y);
       ctx.lineTo(toX, y);
       ctx.stroke();
+      if (head) head.rail = { from: x - 2, to: toX };
     }
   }
   ctx.globalAlpha = 1;

@@ -3,7 +3,7 @@ import { Minus, Plus } from "@lucide/vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { GraphMeta, GraphRow, Lane, RefInfo } from "@/lib/api";
 import type { PrBadge } from "@/lib/prStatus";
-import { draw, type PillRect, type Theme, type WipRow } from "@/lib/metro/draw";
+import { draw, type HeadMarker, type PillRect, type Theme, type WipRow } from "@/lib/metro/draw";
 import { isOnStation, laneAt, rowAtY } from "@/lib/metro/geometry";
 import {
   clampZoom,
@@ -159,6 +159,19 @@ let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 let reportedTop: { id: string; offset: number } | null = null;
 /** Ref labels as last drawn, for right-click hit testing. */
 let lastPills: PillRect[] = [];
+/** The "you are here" dot of the HEAD label as last drawn, animated over the canvas. */
+const headMarker = ref<HeadMarker | null>(null);
+/** Width of the bar at the start of the HEAD row (in unzoomed pixels): the waves stay off it. */
+const HEAD_BAR_W = 5;
+/** How long the animation after a change of HEAD runs (two waves of 2.2 s). */
+const HEAD_CHANGE_MS = 4400;
+/** Bumped when HEAD changes, to start the animation of the change again. */
+const headChange = ref(0);
+let headChangeTimer: ReturnType<typeof setTimeout> | undefined;
+const headState = computed(() => {
+  if (headChange.value > 0) return "change";
+  return hoverRow.value !== null && hoverRow.value === props.headRow ? "hover" : "idle";
+});
 
 const cache = new RowCache({
   fetchPage: (cursor, limit) => props.fetchPage(cursor, limit),
@@ -275,6 +288,7 @@ function render() {
     el.style.height = `${viewH.value}px`;
   }
   const pills: PillRect[] = [];
+  const heads: HeadMarker[] = [];
   draw({
     ctx,
     width: viewW.value,
@@ -305,9 +319,39 @@ function render() {
     topInset: inset.value,
     wip: props.wip,
     pills,
+    heads,
   });
   lastPills = pills;
+  setHeadMarker(heads[0] ?? null);
 }
+
+function setHeadMarker(next: HeadMarker | null) {
+  const now = headMarker.value;
+  const same =
+    now === next ||
+    (now &&
+      next &&
+      now.x === next.x &&
+      now.y === next.y &&
+      now.color === next.color &&
+      now.alpha === next.alpha &&
+      now.rail?.from === next.rail?.from &&
+      now.rail?.to === next.rail?.to);
+  if (!same) headMarker.value = next;
+}
+
+/** The branch HEAD is on and the commit it points at: a change of either is a change of HEAD. */
+const headKey = computed(() => {
+  const head = props.meta.refs.find((ref) => ref.isHead);
+  return head ? `${head.fullName}@${head.target}` : null;
+});
+
+watch(headKey, (next, previous) => {
+  if (next === null || previous === null) return;
+  clearTimeout(headChangeTimer);
+  headChange.value++;
+  headChangeTimer = setTimeout(() => (headChange.value = 0), HEAD_CHANGE_MS);
+});
 
 function onScroll() {
   const el = scroller.value;
@@ -638,6 +682,7 @@ onBeforeUnmount(() => {
   themeObserver?.disconnect();
   if (frame) cancelAnimationFrame(frame);
   clearTimeout(reloadTimer);
+  clearTimeout(headChangeTimer);
 });
 
 // A new graph: forget loaded rows and go back to the top.
@@ -820,6 +865,44 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
     >
       <div class="sticky top-0 left-0 h-0 w-0">
         <canvas ref="canvas" class="absolute top-0 left-0 block" />
+        <div
+          v-if="headMarker"
+          class="head-layer pointer-events-none absolute overflow-hidden"
+          :style="{
+            top: `${inset}px`,
+            left: `${HEAD_BAR_W * zoom}px`,
+            width: `${Math.max(0, viewW - HEAD_BAR_W * zoom)}px`,
+            height: `${Math.max(0, viewH - inset)}px`,
+            opacity: headMarker.alpha,
+            '--head-color': headMarker.color,
+            '--head-scale': zoom,
+          }"
+          aria-hidden="true"
+        >
+          <div :key="headChange" class="contents" :data-state="headState">
+            <div
+              v-if="headMarker.rail"
+              class="head-rail"
+              :style="{
+                left: `${headMarker.rail.from - HEAD_BAR_W * zoom}px`,
+                top: `${headMarker.y - inset}px`,
+                width: `${headMarker.rail.to - headMarker.rail.from}px`,
+                '--rail-length': `${headMarker.rail.to - headMarker.rail.from}px`,
+              }"
+            />
+            <div
+              class="head-dot"
+              :style="{
+                left: `${headMarker.x - HEAD_BAR_W * zoom}px`,
+                top: `${headMarker.y - inset}px`,
+              }"
+            >
+              <i class="head-halo" />
+              <i class="head-wave" />
+              <i class="head-core" />
+            </div>
+          </div>
+        </div>
       </div>
       <div :style="{ height: `${contentH}px`, width: `${spacerW}px` }" />
     </div>
@@ -893,6 +976,104 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 </template>
 
 <style scoped>
+/* The "you are here" dot of HEAD: a slow wave, quicker on hover, and a train along the line to
+   the station after a change of HEAD. Sizes follow the zoom of the graph. */
+.head-dot {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.head-dot > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  translate: -50% -50%;
+  background: var(--head-color);
+}
+.head-core {
+  width: calc(6.4px * var(--head-scale));
+  height: calc(6.4px * var(--head-scale));
+}
+.head-halo {
+  width: calc(12px * var(--head-scale));
+  height: calc(12px * var(--head-scale));
+  opacity: 0.3;
+}
+.head-dot > .head-wave {
+  width: calc(12px * var(--head-scale));
+  height: calc(12px * var(--head-scale));
+  background: none;
+  border: calc(1.5px * var(--head-scale)) solid var(--head-color);
+  opacity: 0;
+}
+.head-rail {
+  position: absolute;
+  height: calc(2px * var(--head-scale));
+  translate: 0 -50%;
+  overflow: hidden;
+}
+.head-rail::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(36px * var(--head-scale));
+  height: 100%;
+  border-radius: 2px;
+  translate: -100% 0;
+  opacity: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklab, var(--head-color) 30%, white)
+  );
+}
+[data-state="idle"] .head-wave {
+  animation: head-wave 3s ease-out infinite;
+}
+[data-state="hover"] .head-wave {
+  animation: head-wave 2.2s ease-out infinite;
+}
+[data-state="change"] .head-wave {
+  animation: head-wave 2.2s ease-out 2;
+}
+[data-state="change"] .head-rail::after {
+  animation: head-train 1.6s cubic-bezier(0.4, 0, 0.3, 1) 1;
+}
+@keyframes head-wave {
+  0% {
+    scale: 1;
+    opacity: 0.7;
+  }
+  70%,
+  100% {
+    scale: 2.4;
+    opacity: 0;
+  }
+}
+@keyframes head-train {
+  0% {
+    translate: -100% 0;
+    opacity: 0;
+  }
+  10%,
+  75% {
+    opacity: 1;
+  }
+  85%,
+  100% {
+    translate: var(--rail-length) 0;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .head-wave,
+  .head-rail::after {
+    animation: none !important;
+  }
+}
+
 /* The native slider is tall and its look depends on the platform: a thin track and a small thumb. */
 .zoom-range {
   appearance: none;
