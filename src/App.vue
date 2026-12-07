@@ -597,7 +597,14 @@ const wipRow = computed<WipRow | null>(() => {
     ...tab.status.unstaged.map((e) => e.path),
     ...tab.status.conflicted.map((e) => e.path),
   ]);
-  return { col, count: paths.size, selected: tab.wip };
+  const unstaged = tab.status.unstaged;
+  const counts = {
+    staged: tab.status.staged.length,
+    modified: unstaged.filter((e) => e.state !== "untracked").length,
+    untracked: unstaged.filter((e) => e.state === "untracked").length,
+    conflicted: tab.status.conflicted.length,
+  };
+  return { col, count: paths.size, selected: tab.wip, counts };
 });
 
 /** The right panel shows the working tree when its row is selected, and also when there is no
@@ -1273,8 +1280,8 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           />
           <button
             v-if="headSide"
-            class="bg-primary text-primary-foreground absolute left-1/2 z-10 -translate-x-1/2 rounded-full px-3 py-1 text-xs shadow-popover"
-            :class="headSide === 'above' ? 'top-12' : 'bottom-3'"
+            class="bg-primary text-primary-foreground absolute right-5 z-10 rounded-full px-3 py-1 text-xs shadow-popover"
+            :class="headSide === 'above' ? 'top-[4.25rem]' : 'bottom-10'"
             :title="`You are on ${headLabel}: click to go there`"
             @click="goToHead"
           >

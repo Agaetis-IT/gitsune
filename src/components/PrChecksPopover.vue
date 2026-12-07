@@ -220,7 +220,9 @@ onBeforeUnmount(() => {
             >
               Required
             </span>
-            <span class="text-muted-foreground w-24 shrink-0 text-right text-xs tabular-nums">
+            <span
+              class="text-muted-foreground shrink-0 text-right text-xs whitespace-nowrap tabular-nums"
+            >
               {{ checkDuration(check, now) }}
             </span>
           </li>
