@@ -174,9 +174,9 @@ const SELECT_CLASS =
         <DialogHeader>
           <DialogTitle>Remove {{ folderName(dialog.worktree.path) }}?</DialogTitle>
           <DialogDescription>
-            The folder <code>{{ dialog.worktree.path }}</code> is deleted. The branch
-            <strong>{{ dialog.worktree.branch ?? "(detached)" }}</strong> and its commits stay in
-            the repository.
+            The folder <code class="break-all">{{ dialog.worktree.path }}</code> is deleted. The
+            branch <strong>{{ dialog.worktree.branch ?? "(detached)" }}</strong> and its commits
+            stay in the repository.
           </DialogDescription>
         </DialogHeader>
         <p v-if="dialog.worktree.dirty" class="text-destructive text-sm" role="alert">

@@ -7,12 +7,35 @@ import type { WorkspaceContext } from "./context";
 export function createWorktrees(ctx: WorkspaceContext) {
   const { backend, tabs, ws } = ctx;
 
+  /** The last read of the working trees asked for each tab: an older answer is dropped. */
+  const requests = new WeakMap<RepoTab, number>();
+
   async function loadWorktrees(tab: RepoTab): Promise<void> {
+    const request = (requests.get(tab) ?? 0) + 1;
+    requests.set(tab, request);
+    let trees: Worktree[];
     try {
-      tab.worktrees = await backend.worktrees(tab.id);
+      trees = await backend.worktrees(tab.id);
     } catch {
-      tab.worktrees = [];
+      trees = [];
     }
+    // A read that started before a change (an automatic refresh, say) must not bring back the
+    // list as it was, nor fill a tab that was closed meanwhile.
+    if (requests.get(tab) === request && tabs.value.includes(tab)) tab.worktrees = trees;
+  }
+
+  /**
+   * Reads the working trees again in every open tab of the repository of `tab` (its main working
+   * tree and the linked ones), as they all list the same ones. `known` are working trees the tab
+   * listed before the change, so tabs of a working tree just removed are found too.
+   */
+  async function reloadAllWorktrees(
+    tab: RepoTab,
+    known: Worktree[] = tab.worktrees,
+  ): Promise<void> {
+    const paths = [tab.path, ...known.map((tree) => tree.path)];
+    const related = tabs.value.filter((other) => paths.some((path) => samePath(other.path, path)));
+    await Promise.all(related.map((other) => loadWorktrees(other)));
   }
 
   /** Opens a working tree in its own tab (or shows the one that is open). */
@@ -72,7 +95,7 @@ export function createWorktrees(ctx: WorkspaceContext) {
     }
     ws.closeDialog(tab);
     ws.notify("info", `Created the working tree ${folderName(form.path)}.`);
-    await loadWorktrees(tab);
+    await reloadAllWorktrees(tab);
     if (form.open) await ws.openPath(form.path.trim());
   }
 
@@ -100,11 +123,12 @@ export function createWorktrees(ctx: WorkspaceContext) {
       tab.busy = false;
     }
     ws.closeDialog(tab);
+    const known = tab.worktrees;
     // A tab open on the removed folder has nothing left to show.
     const open = tabs.value.find((other) => samePath(other.path, tree.path));
-    if (open) void ws.closeTab(open.id);
+    if (open) await ws.closeTab(open.id);
     ws.notify("info", `Removed the working tree ${folderName(tree.path)}.`);
-    await loadWorktrees(tab);
+    await reloadAllWorktrees(tab, known);
   }
 
   async function toggleLockWorktree(tab: RepoTab, tree: Worktree): Promise<void> {
@@ -113,7 +137,7 @@ export function createWorktrees(ctx: WorkspaceContext) {
     } catch (error) {
       ws.notify("error", message(error));
     }
-    await loadWorktrees(tab);
+    await reloadAllWorktrees(tab);
   }
 
   async function pruneWorktrees(tab: RepoTab): Promise<void> {
@@ -123,7 +147,7 @@ export function createWorktrees(ctx: WorkspaceContext) {
     } catch (error) {
       ws.notify("error", message(error));
     }
-    await loadWorktrees(tab);
+    await reloadAllWorktrees(tab);
   }
 
   return {
