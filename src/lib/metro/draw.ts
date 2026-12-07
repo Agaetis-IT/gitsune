@@ -13,7 +13,7 @@ export interface Theme {
   background: string;
   foreground: string;
   muted: string;
-  /** What is yours, now: the selected row and the ring of the HEAD label. */
+  /** What is yours, now: the selected working tree row. */
   brand: string;
   /** The ground of the selected row. */
   brandSubtle: string;
@@ -303,7 +303,10 @@ function drawBands(input: DrawInput, range: Range): void {
     input.selectedRow >= range.first &&
     input.selectedRow <= range.last
   ) {
-    ctx.fillStyle = theme.brand;
+    // The bar takes the color of the branch of the row, so it never clashes with the lanes.
+    const row = input.getRow(input.selectedRow);
+    const lane = row ? input.meta.lanes[row.lane] : undefined;
+    ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
     ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, 3, m.rowH);
   }
 
@@ -585,8 +588,14 @@ function drawRefs(input: DrawInput, range: Range): void {
     for (const group of groups) {
       const hidden = groups.length - shown;
       const reserve = hidden > 1 ? 34 : 0;
-      const label = pillLayout(ctx, group, room - (x - left) - reserve, input);
-      if (shown > 0 && label.width > room - (x - left) - reserve) break;
+      // HEAD: a "you are here" dot in the color of the lane, ahead of its label.
+      const dot = group.isHead ? HEAD_DOT_W : 0;
+      const label = pillLayout(ctx, group, room - (x + dot - left) - reserve, input);
+      if (shown > 0 && dot + label.width > room - (x - left) - reserve) break;
+      if (group.isHead) {
+        drawHeadDot(ctx, x + HEAD_DOT_W - 9, y, color);
+        x += HEAD_DOT_W;
+      }
       drawPill(ctx, group, label, x, y, height, color, input);
       if (label.badge) {
         // Before the label itself, so a click on the badge finds it first.
@@ -691,6 +700,23 @@ function pillLayout(
   return { text, width: fixed + ctx.measureText(text).width, icons, badge };
 }
 
+/** Room taken by the dot ahead of the HEAD label. */
+const HEAD_DOT_W = 14;
+
+/** The "you are here" dot: a solid core in a soft halo of the same color. */
+function drawHeadDot(ctx: CanvasRenderingContext2D, cx: number, cy: number, color: string): void {
+  const alpha = ctx.globalAlpha;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha * 0.3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function drawPill(
   ctx: CanvasRenderingContext2D,
   group: RefGroup,
@@ -724,14 +750,6 @@ function drawPill(
       ctx.strokeStyle = color;
       ctx.stroke();
       ink = theme.foreground;
-    }
-    if (group.isHead) {
-      // HEAD: a brand ring outside the label.
-      ctx.beginPath();
-      ctx.roundRect(x - 2, top - 2, layout.width + 4, height + 4, height / 2 + 2);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = theme.brand;
-      ctx.stroke();
     }
   } else if (group.tag || group.stash) {
     ctx.lineWidth = 1;
