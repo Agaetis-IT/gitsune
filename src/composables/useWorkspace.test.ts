@@ -3945,6 +3945,66 @@ describe("opening things outside the application", () => {
       expect(tab.dialog).toBeNull();
     });
 
+    it("reads the list again in every tab of the repository once one is removed", async () => {
+      let trees = [
+        tree("/fake/alpha", "main", true),
+        tree("/work/x", "feature/x"),
+        tree("/work/y", "feature/y"),
+      ];
+      const worktrees = vi.fn(async () => structuredClone(trees));
+      const removeWorktree = vi.fn(async (_id: string, path: string) => {
+        trees = trees.filter((t) => t.path !== path);
+      });
+      const { workspace } = setup({ worktrees, removeWorktree });
+      await workspace.openPath("/fake/alpha");
+      await workspace.openPath("/work/x");
+      await workspace.openPath("/work/y");
+      const [main, x, y] = workspace.tabs.value;
+      await Promise.all([main, x, y].map((t) => workspace.loadWorktrees(t)));
+
+      // From the tab of the main working tree: the tab of /work/x closes, the others follow.
+      workspace.askRemoveWorktree(main, x.worktrees[1]);
+      await workspace.removeWorktree(main, tree("/work/x", "feature/x"), false);
+      expect(workspace.tabs.value.map((t) => t.path)).toEqual(["/fake/alpha", "/work/y"]);
+      expect(main.worktrees.map((t) => t.path)).toEqual(["/fake/alpha", "/work/y"]);
+      expect(y.worktrees.map((t) => t.path)).toEqual(["/fake/alpha", "/work/y"]);
+
+      // From the tab of a linked working tree, removing itself: the main tab follows.
+      workspace.askRemoveWorktree(y, tree("/work/y", "feature/y"));
+      await workspace.removeWorktree(y, tree("/work/y", "feature/y"), false);
+      expect(workspace.tabs.value.map((t) => t.path)).toEqual(["/fake/alpha"]);
+      expect(main.worktrees.map((t) => t.path)).toEqual(["/fake/alpha"]);
+    });
+
+    it("drops a list read before a removal that answers after it", async () => {
+      let trees = [tree("/fake/alpha", "main", true), tree("/work/x", "feature/x")];
+      let release: (() => void) | undefined;
+      let slow = false;
+      const worktrees = vi.fn(async () => {
+        const answer = structuredClone(trees);
+        if (slow) await new Promise<void>((resolve) => (release = resolve));
+        return answer;
+      });
+      const removeWorktree = vi.fn(async (_id: string, path: string) => {
+        trees = trees.filter((t) => t.path !== path);
+      });
+      const { workspace } = setup({ worktrees, removeWorktree });
+      await workspace.openPath("/fake/alpha");
+      const tab = workspace.active.value!;
+      await workspace.loadWorktrees(tab);
+
+      // An automatic refresh reads the list, slowly; the removal happens meanwhile.
+      slow = true;
+      const stale = workspace.loadWorktrees(tab);
+      slow = false;
+      workspace.askRemoveWorktree(tab, tree("/work/x", "feature/x"));
+      await workspace.removeWorktree(tab, tree("/work/x", "feature/x"), false);
+      expect(tab.worktrees.map((t) => t.path)).toEqual(["/fake/alpha"]);
+      release?.();
+      await stale;
+      expect(tab.worktrees.map((t) => t.path)).toEqual(["/fake/alpha"]);
+    });
+
     it("says which working tree holds a branch git will not check out", async () => {
       const { workspace } = setup({
         checkout: async () => {
