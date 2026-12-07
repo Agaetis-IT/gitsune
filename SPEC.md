@@ -79,7 +79,7 @@ The ignored tests print timings for the layout, paging, search and refresh. The 
 | `src-tauri/src/hosting*.rs`       | Pull requests on GitHub, GitLab and Azure DevOps: lookup, badges, creation                             |
 | `src-tauri/src/platform.rs`       | What differs between macOS, Linux and Windows                                                          |
 | `src/lib/metro`                   | Canvas renderer: geometry, drawing, palette, row cache                                                 |
-| `src/composables/useWorkspace.ts` | Application state: tabs, selection, search, refresh                                                    |
+| `src/composables/useWorkspace.ts` | Application state: tabs, selection, search, refresh; made of one part per domain in `src/composables/workspace` |
 | `src/components`                  | Vue components (graph, sidebar, commit panel, diff view...)                                            |
 | `src/dev`                         | Demo data and stand-in backend for browser development (not in production builds)                      |
 | `scripts`                         | Synthetic repository and icon generators                                                               |
