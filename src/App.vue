@@ -549,7 +549,8 @@ watch(
     if (centeredOn.get(id) === target) return;
     centeredOn.set(id, target);
     await nextTick();
-    graph.value?.focusRow(row);
+    // HEAD has its own animation when it moves: no glide nor wave here.
+    graph.value?.focusRow(row, { animate: false });
   },
   { flush: "post" },
 );
@@ -1251,6 +1252,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             :pr-badges="activePrBadges"
             :focus-author="active.focusAuthor"
             :compare-row="active.compareBase?.row ?? null"
+            :busy="active.remote !== null && ['fetch', 'pull', 'push'].includes(active.remote.kind)"
+            :alert="!!active.status?.operation || (active.status?.conflicted.length ?? 0) > 0"
+            :merged-commit="active.lastMerge"
             @pr-click="onPrBadge($event.id, $event.x, $event.y)"
             @update:density="graphSettings.setDensity"
             @update:zoom="graphSettings.setZoom"

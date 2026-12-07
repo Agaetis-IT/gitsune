@@ -1,22 +1,40 @@
 <script setup lang="ts">
 import { Minus, Plus } from "@lucide/vue";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import type { GraphMeta, GraphRow, Lane, RefInfo } from "@/lib/api";
 import type { PrBadge } from "@/lib/prStatus";
-import { draw, type HeadMarker, type PillRect, type Theme, type WipRow } from "@/lib/metro/draw";
-import { isOnStation, laneAt, rowAtY } from "@/lib/metro/geometry";
+import {
+  draw,
+  type DrawMarks,
+  type HeadMarker,
+  type PillRect,
+  type Theme,
+  type WipRow,
+} from "@/lib/metro/draw";
+import { isOnStation, laneAt, laneVerticalRange, rowAtY } from "@/lib/metro/geometry";
 import {
   clampZoom,
+  colX,
   type Density,
   graphContentWidth,
   metricsFor,
+  rowCenterY,
   rowTop,
   scaleMetrics,
   ZOOM,
 } from "@/lib/metro/metrics";
 import { GRAPH_WIDTH_MIN, REFS_WIDTH, useGraphSettings } from "@/composables/useGraphSettings";
 import { useTheme } from "@/composables/useTheme";
+import { laneColor } from "@/lib/metro/palette";
 import { type FetchPage, RowCache } from "@/lib/metro/rowCache";
+import {
+  animate,
+  easeInOutCubic,
+  easeOutCubic,
+  movedRemoteRefs,
+  prefersReducedMotion,
+  rowsAddedAbove,
+} from "@/lib/metro/motion";
 
 /** What was right-clicked in the graph. */
 export type GraphContextTarget =
@@ -55,6 +73,12 @@ const props = withDefaults(
     prBadges?: ReadonlyMap<string, PrBadge>;
     /** The author whose commits stay in full while the others fade (`personKey`). */
     focusAuthor?: string | null;
+    /** A fetch, pull or push is running: trains run along the lane of HEAD. */
+    busy?: boolean;
+    /** A merge, rebase, cherry-pick or revert stopped (on conflicts): HEAD becomes a signal. */
+    alert?: boolean;
+    /** The merge commit the user just made: the merged branch is drawn running into it. */
+    mergedCommit?: string | null;
   }>(),
   {
     density: "compact",
@@ -70,6 +94,9 @@ const props = withDefaults(
     initials: true,
     prBadges: undefined,
     focusAuthor: null,
+    busy: false,
+    alert: false,
+    mergedCommit: null,
   },
 );
 
@@ -173,6 +200,243 @@ const headState = computed(() => {
   return hoverRow.value !== null && hoverRow.value === props.headRow ? "hover" : "idle";
 });
 
+// ---- Animations over the canvas (the canvas itself only moves for a short while) ----
+
+/** Stations, working tree circle and labels as last drawn, for the layers over the canvas. */
+const marks = shallowRef<DrawMarks>({ stations: [], wip: null });
+const pillMarks = shallowRef<PillRect[]>([]);
+/** Rows still sliding into place after new commits arrived on top (in pixels, eases to 0). */
+let slideOffset = 0;
+/** A merged branch being drawn into its merge commit. */
+let reveal: { row: number; progress: number } | null = null;
+/** Animations of the canvas running now, to stop on unmount. */
+const stoppers = new Set<() => void>();
+const timers = new Set<ReturnType<typeof setTimeout>>();
+function later(ms: number, run: () => void) {
+  const timer = setTimeout(() => {
+    timers.delete(timer);
+    run();
+  }, ms);
+  timers.add(timer);
+}
+function run(duration: number, onFrame: (progress: number) => void): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = animate(
+      duration,
+      (progress) => {
+        onFrame(progress);
+        render();
+      },
+      () => {
+        stoppers.delete(stop);
+        resolve();
+      },
+    );
+    stoppers.add(stop);
+  });
+}
+
+let effectId = 0;
+/** Waves sent by a station (new commit, merge, jump), by row. */
+const rings = ref<Array<{ id: number; row: number }>>([]);
+/** A row lit for a moment after a jump. */
+const flashes = ref<Array<{ id: number; row: number }>>([]);
+/** Labels pulsing because a remote branch in them moved, by full name of that branch. */
+const pulses = ref<Array<{ id: number; ref: string }>>([]);
+/** A picture of a label as it was, gliding to where the branch is now. */
+const ghosts = ref<
+  Array<{
+    id: number;
+    url: string;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    dx: number;
+    dy: number;
+  }>
+>([]);
+/** The lane under the pointer, with a glow running along it once. */
+const glow = ref<{ id: number; lane: number } | null>(null);
+
+function addEffect<T extends { id: number }>(
+  list: { value: T[] },
+  item: Omit<T, "id">,
+  ms: number,
+) {
+  const id = ++effectId;
+  list.value = [...list.value, { ...item, id } as T];
+  later(ms, () => (list.value = list.value.filter((e) => e.id !== id)));
+}
+const ring = (row: number) => addEffect(rings, { row }, 3400);
+
+const stationAt = computed(() => new Map(marks.value.stations.map((st) => [st.row, st])));
+/** Top of a row in the layers below the working tree row (follows the scroll). */
+function rowY(row: number) {
+  void marks.value;
+  return rowTop(row, metrics.value) - scrollTop;
+}
+/** The color of the lane of a row, for the flash of a jump. */
+function rowColor(row: number) {
+  const data = cache.getRow(row);
+  const lane = data ? props.meta.lanes[data.lane] : undefined;
+  return laneColor(theme.palette, lane?.color ?? null);
+}
+
+/** Where the straight line of a lane is in view (positions of the graph layer). */
+function laneSpan(laneId: number) {
+  const lane = props.meta.lanes[laneId];
+  const vertical = lane ? laneVerticalRange(lane) : null;
+  if (!lane || !vertical) return null;
+  const m = metrics.value;
+  const x = colX(lane.col, m) - scrollLeft;
+  const top = Math.max(0, rowCenterY(vertical.from, m) - scrollTop);
+  const bottom = Math.min(viewH.value - inset.value, rowCenterY(vertical.to, m) - scrollTop);
+  if (bottom - top < 4 || x < -m.lineW || x > graphViewportW.value + m.lineW) return null;
+  return { x, top, bottom, w: m.lineW, color: laneColor(theme.palette, lane.color) };
+}
+
+const glowSpan = computed(() => {
+  void marks.value; // follows the scroll
+  return glow.value ? { id: glow.value.id, ...laneSpan(glow.value.lane) } : null;
+});
+/** The lane of HEAD, from its commit down, while a fetch, pull or push runs. */
+const trainSpan = computed(() => {
+  void marks.value;
+  if (!props.busy || props.headRow === null || prefersReducedMotion()) return null;
+  const data = cache.getRow(props.headRow);
+  const span = data ? laneSpan(data.lane) : null;
+  if (!span) return null;
+  const head = rowCenterY(props.headRow, metrics.value) - scrollTop;
+  const top = Math.max(span.top, head);
+  return span.bottom - top < 4 ? null : { ...span, top };
+});
+/** The station of HEAD as a signal while an operation is stopped. */
+const signal = computed(() =>
+  props.alert && props.headRow !== null ? (stationAt.value.get(props.headRow) ?? null) : null,
+);
+/** The working tree circle turns while there are changes. */
+const wipTurning = computed(() => (props.wip?.count ?? 0) > 0);
+const pulseRects = computed(() =>
+  pulses.value.flatMap((pulse) => {
+    const pill = pillMarks.value.find((p) => !p.badge && p.members?.includes(pulse.ref));
+    return pill ? [{ id: pulse.id, x: pill.x, y: pill.y, w: pill.w, h: pill.h }] : [];
+  }),
+);
+
+/** Pictures of the labels with a remote branch, before a refresh, to glide them where they go. */
+function snapshotRemoteLabels() {
+  const el = canvas.value;
+  if (!el || prefersReducedMotion()) return [];
+  const dpr = window.devicePixelRatio || 1;
+  const shots: Array<{
+    members: string[];
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    url: string;
+  }> = [];
+  for (const pill of lastPills) {
+    if (
+      pill.badge ||
+      pill.more ||
+      !pill.members?.some((name) => name.startsWith("refs/remotes/"))
+    ) {
+      continue;
+    }
+    const cut = document.createElement("canvas");
+    cut.width = Math.ceil(pill.w * dpr);
+    cut.height = Math.ceil(pill.h * dpr);
+    cut
+      .getContext("2d")
+      ?.drawImage(
+        el,
+        pill.x * dpr,
+        pill.y * dpr,
+        cut.width,
+        cut.height,
+        0,
+        0,
+        cut.width,
+        cut.height,
+      );
+    shots.push({
+      members: pill.members,
+      x: pill.x,
+      y: pill.y,
+      w: pill.w,
+      h: pill.h,
+      url: cut.toDataURL(),
+    });
+  }
+  return shots;
+}
+
+interface Arrival {
+  /** The commit at the top before the refresh (the view was at the top), else `null`. */
+  topId: string | null;
+  refsBefore: GraphMeta["refs"];
+  shots: ReturnType<typeof snapshotRemoteLabels>;
+}
+let arrival: Arrival | null = null;
+/** The merge commit already shown running in, so it is shown once. */
+let mergeShown: string | null = null;
+
+/** After a refresh, once its rows are in: new commits slide in, moved remote branches travel. */
+async function playArrival(what: Arrival) {
+  if (prefersReducedMotion()) return;
+  const rowH = metrics.value.rowH;
+  const merged = props.mergedCommit !== mergeShown ? props.mergedCommit : null;
+  const mergeRow = merged ? rowsAddedAbove(merged, (row) => cache.getRow(row)?.id, 40) : null;
+  if (mergeRow !== null) {
+    mergeShown = merged;
+    reveal = { row: mergeRow, progress: 0 };
+  }
+
+  const added =
+    what.topId !== null && scrollTop === 0
+      ? rowsAddedAbove(what.topId, (row) => cache.getRow(row)?.id, 30)
+      : null;
+  if (added) {
+    await run(450, (p) => (slideOffset = added * rowH * (1 - easeOutCubic(p))));
+    slideOffset = 0;
+    for (let row = 0; row < added; row++) if (row !== mergeRow) ring(row);
+  }
+
+  if (mergeRow !== null) {
+    await run(900, (p) => (reveal = { row: mergeRow, progress: easeInOutCubic(p) }));
+    reveal = null;
+    render();
+    ring(mergeRow);
+  }
+
+  const moved = movedRemoteRefs(what.refsBefore, props.meta.refs);
+  for (const name of moved) {
+    const to = lastPills.find((p) => !p.badge && p.members?.includes(name));
+    if (!to) continue;
+    const from = what.shots.find((shot) => shot.members.includes(name));
+    if (from && (Math.abs(from.x - to.x) > 2 || Math.abs(from.y - to.y) > 2)) {
+      addEffect(
+        ghosts,
+        {
+          url: from.url,
+          x: from.x,
+          y: from.y,
+          w: from.w,
+          h: from.h,
+          dx: to.x + to.w - from.w - from.x,
+          dy: to.y - from.y,
+        },
+        800,
+      );
+      later(700, () => addEffect(pulses, { ref: name }, 2300));
+    } else {
+      addEffect(pulses, { ref: name }, 2300);
+    }
+  }
+}
+
 const cache = new RowCache({
   fetchPage: (cursor, limit) => props.fetchPage(cursor, limit),
   onUpdate: () => {
@@ -243,6 +507,9 @@ function endReload() {
   reloading = false;
   clearTimeout(reloadTimer);
   scheduleDraw();
+  const what = arrival;
+  arrival = null;
+  if (what) void nextTick(() => requestAnimationFrame(() => void playArrival(what)));
 }
 
 /** Tells the parent which commit is at the top of the view, when it is known. */
@@ -289,12 +556,13 @@ function render() {
   }
   const pills: PillRect[] = [];
   const heads: HeadMarker[] = [];
+  const drawn: DrawMarks = { stations: [], wip: null };
   draw({
     ctx,
     width: viewW.value,
     height: viewH.value,
     dpr,
-    scrollTop,
+    scrollTop: scrollTop + slideOffset,
     graphScrollX: scrollLeft,
     graphViewportW: graphViewportW.value,
     graphX: graphX.value,
@@ -320,8 +588,13 @@ function render() {
     wip: props.wip,
     pills,
     heads,
+    marks: drawn,
+    wipRingOver: wipTurning.value,
+    reveal,
   });
   lastPills = pills;
+  pillMarks.value = pills;
+  marks.value = drawn;
   setHeadMarker(heads[0] ?? null);
 }
 
@@ -397,11 +670,15 @@ function onPointerMove(event: PointerEvent) {
   }
   tooltip.value = next;
   if (scroller.value) {
-    const onLane =
-      next === null &&
-      inGraph(point.x) &&
-      point.y >= inset.value &&
-      laneAt(point.x - graphX.value + scrollLeft, contentY, props.meta.lanes, m) !== null;
+    const laneUnder =
+      next === null && inGraph(point.x) && point.y >= inset.value
+        ? laneAt(point.x - graphX.value + scrollLeft, contentY, props.meta.lanes, m)
+        : null;
+    const onLane = laneUnder !== null;
+    if ((laneUnder?.id ?? null) !== hoveredLane) {
+      hoveredLane = laneUnder?.id ?? null;
+      if (laneUnder && !prefersReducedMotion()) glow.value = { id: ++effectId, lane: laneUnder.id };
+    }
     const onMore = lastPills.some(
       (p) =>
         p.more && point.x >= p.x && point.x <= p.x + p.w && point.y >= p.y && point.y <= p.y + p.h,
@@ -419,8 +696,12 @@ function onPointerMove(event: PointerEvent) {
   }
 }
 
+/** The lane under the pointer: its glow runs once each time the pointer reaches it. */
+let hoveredLane: number | null = null;
+
 function onPointerLeave() {
   tooltip.value = null;
+  hoveredLane = null;
   if (hoverRow.value !== null) {
     hoverRow.value = null;
     scheduleDraw();
@@ -563,13 +844,39 @@ function scrollToRow(row: number) {
   }
 }
 
-/** Selects a row and scrolls it to the middle of the view. */
-function focusRow(row: number) {
+/**
+ * Selects a row and scrolls it to the middle of the view. With `animate` (the default) the view
+ * glides there and the commit sends a wave, so the eye finds it.
+ */
+function focusRow(row: number, { animate: animated = true }: { animate?: boolean } = {}) {
   const el = scroller.value;
   if (!el || row < 0 || row >= props.meta.total) return;
   const m = metrics.value;
-  el.scrollTop = Math.max(0, rowTop(row, m) - (el.clientHeight - inset.value - m.rowH) / 2);
+  const top = Math.max(0, rowTop(row, m) - (el.clientHeight - inset.value - m.rowH) / 2);
   select(row);
+  if (!animated || prefersReducedMotion()) {
+    el.scrollTop = top;
+    return;
+  }
+  // Far away: jump close first, so the glide stays short.
+  const near = 12 * m.rowH;
+  if (Math.abs(top - el.scrollTop) > 3 * near) {
+    el.scrollTop = top + (top > el.scrollTop ? -near : near);
+  }
+  let landed = false;
+  const land = () => {
+    if (landed) return;
+    landed = true;
+    addEffect(flashes, { row }, 1500);
+    ring(row);
+  };
+  if (Math.abs(el.scrollTop - top) < 1) {
+    land();
+    return;
+  }
+  el.addEventListener("scrollend", land, { once: true });
+  later(900, land);
+  el.scrollTo({ top, behavior: "smooth" });
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -683,13 +990,23 @@ onBeforeUnmount(() => {
   if (frame) cancelAnimationFrame(frame);
   clearTimeout(reloadTimer);
   clearTimeout(headChangeTimer);
+  for (const stop of stoppers) stop();
+  for (const timer of timers) clearTimeout(timer);
 });
 
 // A new graph: forget loaded rows and go back to the top.
 watch(
   () => props.meta,
-  async () => {
+  async (_, before) => {
     const anchor = props.anchor;
+    // A refresh: remember what was there, to animate what changed once the new rows are in.
+    arrival = anchor
+      ? {
+          topId: scrollTop === 0 ? (cache.getRow(0)?.id ?? null) : null,
+          refsBefore: before.refs,
+          shots: snapshotRemoteLabels(),
+        }
+      : null;
     cache.reset();
     pendingSelect = null;
     hoverRow.value = null;
@@ -764,6 +1081,7 @@ watch(
     graphSettings.remoteIcons.value,
     props.prBadges,
     props.focusAuthor,
+    wipTurning.value,
   ],
   scheduleDraw,
 );
@@ -865,6 +1183,139 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
     >
       <div class="sticky top-0 left-0 h-0 w-0">
         <canvas ref="canvas" class="absolute top-0 left-0 block" />
+        <!-- Animations over the canvas: the rows, then the lane area, then the working tree. -->
+        <div
+          class="pointer-events-none absolute left-0 overflow-hidden"
+          :style="{
+            top: `${inset}px`,
+            width: `${viewW}px`,
+            height: `${Math.max(0, viewH - inset)}px`,
+          }"
+          aria-hidden="true"
+        >
+          <div
+            v-for="flash in flashes"
+            :key="flash.id"
+            class="fx-flash"
+            :style="{
+              top: `${rowY(flash.row)}px`,
+              height: `${metrics.rowH}px`,
+              background: rowColor(flash.row),
+            }"
+          />
+          <img
+            v-for="ghost in ghosts"
+            :key="ghost.id"
+            class="fx-ghost"
+            :src="ghost.url"
+            alt=""
+            :style="{
+              left: `${ghost.x}px`,
+              top: `${ghost.y - inset}px`,
+              width: `${ghost.w}px`,
+              height: `${ghost.h}px`,
+              '--dx': `${ghost.dx}px`,
+              '--dy': `${ghost.dy}px`,
+            }"
+          />
+          <div
+            v-for="pulse in pulseRects"
+            :key="pulse.id"
+            class="fx-pulse"
+            :style="{
+              left: `${pulse.x}px`,
+              top: `${pulse.y - inset}px`,
+              width: `${pulse.w}px`,
+              height: `${pulse.h}px`,
+            }"
+          />
+        </div>
+        <div
+          class="pointer-events-none absolute overflow-hidden"
+          :style="{
+            top: `${inset}px`,
+            left: `${graphX}px`,
+            width: `${graphViewportW}px`,
+            height: `${Math.max(0, viewH - inset)}px`,
+            '--fx-scale': zoom,
+          }"
+          aria-hidden="true"
+        >
+          <div
+            v-if="trainSpan"
+            class="fx-train"
+            :style="{
+              left: `${trainSpan.x}px`,
+              top: `${trainSpan.top}px`,
+              height: `${trainSpan.bottom - trainSpan.top}px`,
+              width: `${trainSpan.w}px`,
+              '--fx-color': trainSpan.color,
+            }"
+          />
+          <div
+            v-if="glowSpan && glowSpan.x !== undefined"
+            :key="glowSpan.id"
+            class="fx-glow"
+            :style="{
+              left: `${glowSpan.x}px`,
+              top: `${glowSpan.top}px`,
+              height: `${(glowSpan.bottom ?? 0) - (glowSpan.top ?? 0)}px`,
+              width: `${glowSpan.w}px`,
+              '--fx-color': glowSpan.color,
+            }"
+          />
+          <template v-for="wave in rings" :key="wave.id">
+            <div
+              v-if="stationAt.get(wave.row)"
+              class="fx-ring"
+              :style="{
+                left: `${stationAt.get(wave.row)!.x - graphX}px`,
+                top: `${stationAt.get(wave.row)!.y - inset}px`,
+                width: `${stationAt.get(wave.row)!.r * 2}px`,
+                height: `${stationAt.get(wave.row)!.r * 2}px`,
+                '--fx-color': stationAt.get(wave.row)!.color,
+              }"
+            />
+          </template>
+          <div
+            v-if="signal"
+            class="fx-signal"
+            :style="{
+              left: `${signal.x - graphX}px`,
+              top: `${signal.y - inset}px`,
+              width: `${signal.r * 2}px`,
+              height: `${signal.r * 2}px`,
+            }"
+          >
+            <i />
+          </div>
+        </div>
+        <div
+          v-if="wipTurning && marks.wip"
+          class="pointer-events-none absolute top-0 overflow-hidden"
+          :style="{ left: `${graphX}px`, width: `${graphViewportW}px`, height: `${inset}px` }"
+          aria-hidden="true"
+        >
+          <svg
+            class="fx-wip"
+            :style="{
+              left: `${marks.wip.x - graphX}px`,
+              top: `${marks.wip.y}px`,
+            }"
+            :width="(marks.wip.r + marks.wip.lineW) * 2"
+            :height="(marks.wip.r + marks.wip.lineW) * 2"
+          >
+            <circle
+              :cx="marks.wip.r + marks.wip.lineW"
+              :cy="marks.wip.r + marks.wip.lineW"
+              :r="marks.wip.r"
+              fill="none"
+              :stroke="marks.wip.color"
+              :stroke-width="marks.wip.lineW"
+              stroke-dasharray="3 3"
+            />
+          </svg>
+        </div>
         <div
           v-if="headMarker"
           class="head-layer pointer-events-none absolute overflow-hidden"
@@ -1070,6 +1521,166 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 @media (prefers-reduced-motion: reduce) {
   .head-wave,
   .head-rail::after {
+    animation: none !important;
+  }
+}
+
+/* ---- Animations of the graph (sizes follow its zoom through --fx-scale) ---- */
+.fx-flash {
+  position: absolute;
+  left: 0;
+  right: 0;
+  opacity: 0;
+  animation: fx-flash 1.4s ease-out;
+}
+@keyframes fx-flash {
+  0% {
+    opacity: 0.3;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.fx-ring {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 50%;
+  border: calc(1.5px * var(--fx-scale)) solid var(--fx-color);
+  opacity: 0;
+  animation: fx-ring 1.6s ease-out 2;
+}
+@keyframes fx-ring {
+  0% {
+    scale: 1;
+    opacity: 0.8;
+  }
+  70%,
+  100% {
+    scale: 2.4;
+    opacity: 0;
+  }
+}
+.fx-ghost {
+  position: absolute;
+  animation: fx-ghost 0.75s cubic-bezier(0.45, 0, 0.2, 1) forwards;
+}
+@keyframes fx-ghost {
+  85% {
+    opacity: 1;
+  }
+  100% {
+    translate: var(--dx) var(--dy);
+    opacity: 0;
+  }
+}
+.fx-pulse {
+  position: absolute;
+  border-radius: 999px;
+  border: 1.5px solid var(--foreground);
+  opacity: 0;
+  animation: fx-pulse 1.1s ease-out 2;
+}
+@keyframes fx-pulse {
+  0% {
+    scale: 1;
+    opacity: 0.7;
+  }
+  80%,
+  100% {
+    scale: 1.25 1.8;
+    opacity: 0;
+  }
+}
+.fx-glow {
+  position: absolute;
+  translate: -50% 0;
+  overflow: hidden;
+  border-radius: 999px;
+}
+.fx-glow::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: calc(40px * var(--fx-scale));
+  top: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    0deg,
+    transparent,
+    color-mix(in oklab, var(--fx-color) 35%, white),
+    transparent
+  );
+  animation: fx-glow 1s cubic-bezier(0.4, 0, 0.3, 1) forwards;
+}
+@keyframes fx-glow {
+  to {
+    top: calc(-40px * var(--fx-scale));
+  }
+}
+.fx-train {
+  position: absolute;
+  translate: -50% 0;
+  border-radius: 999px;
+  background: repeating-linear-gradient(
+    0deg,
+    transparent 0 calc(60px * var(--fx-scale)),
+    color-mix(in oklab, var(--fx-color) 30%, white) calc(60px * var(--fx-scale))
+      calc(72px * var(--fx-scale))
+  );
+  animation: fx-train 1.2s linear infinite;
+}
+@keyframes fx-train {
+  from {
+    background-position-y: 0;
+  }
+  to {
+    background-position-y: calc(-72px * var(--fx-scale));
+  }
+}
+.fx-signal {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: var(--status-modified);
+  animation: fx-blink 1.1s steps(2, jump-none) infinite;
+}
+.fx-signal > i {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: calc(1.5px * var(--fx-scale)) solid var(--status-modified);
+  animation: fx-ring 1.1s ease-out infinite;
+}
+@keyframes fx-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.fx-wip {
+  position: absolute;
+  translate: -50% -50%;
+  animation: fx-spin 8s linear infinite;
+}
+@keyframes fx-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fx-flash,
+  .fx-ring,
+  .fx-ghost,
+  .fx-pulse,
+  .fx-glow::after,
+  .fx-train,
+  .fx-signal,
+  .fx-signal > i,
+  .fx-wip {
     animation: none !important;
   }
 }

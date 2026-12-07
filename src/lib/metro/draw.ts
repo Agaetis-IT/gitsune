@@ -1,4 +1,4 @@
-import type { GraphMeta, GraphRow, RefInfo } from "@/lib/api";
+import type { GraphMeta, GraphRow, Lane, RefInfo } from "@/lib/api";
 import { connectorPath, laneVerticalRange, visibleRows } from "./geometry";
 import type { PrBadge } from "../prStatus";
 import { drawIcon, type IconName } from "./icons";
@@ -86,6 +86,31 @@ export interface DrawInput {
    * draw (animated, over the canvas). Without it the dot is drawn on the canvas.
    */
   heads?: HeadMarker[];
+  /** Receives where the stations and the working tree circle were drawn (screen positions). */
+  marks?: DrawMarks;
+  /** The working tree circle is drawn over the canvas (it turns): leave its dashed ring out. */
+  wipRingOver?: boolean;
+  /**
+   * A lane that leaves the commit of `row` (a merged branch) is drawn up to `progress` (0 to 1),
+   * from its far end toward that commit.
+   */
+  reveal?: { row: number; progress: number } | null;
+}
+
+/** A station as drawn (screen position). */
+export interface StationMark {
+  row: number;
+  x: number;
+  y: number;
+  r: number;
+  color: string;
+}
+
+/** Where things were drawn, for the animations over the canvas (screen positions). */
+export interface DrawMarks {
+  stations: StationMark[];
+  /** The circle of the working tree row. */
+  wip: { x: number; y: number; r: number; lineW: number; color: string } | null;
 }
 
 /** The "you are here" dot of the HEAD label (screen position), and the line to its station. */
@@ -117,6 +142,15 @@ export interface PillRect {
   badge?: { id: number; title: string };
   /** For the `+N` label: the labels it stands for, to list them when it is clicked. */
   more?: Array<{ label: string; ref: RefInfo }>;
+  /** The full names of the refs the label stands for (a branch and its remote copies). */
+  members?: string[];
+}
+
+/** The full names of the refs of a label. */
+function membersOf(group: RefGroup): string[] {
+  return [group.local, group.tag, group.stash, ...group.remotes.map((copy) => copy.ref)]
+    .filter((ref): ref is RefInfo => ref !== null)
+    .map((ref) => ref.fullName);
 }
 
 /** What a label says about where a branch is: "this computer, origin", "tag". */
@@ -172,12 +206,26 @@ export function draw(screen: DrawInput): void {
           metrics: unscaleMetrics(screen.metrics, zoom),
           pills: screen.pills ? [] : undefined,
           heads: screen.heads ? [] : undefined,
+          marks: screen.marks ? { stations: [], wip: null } : undefined,
         };
   paint(input, zoom);
   if (zoom !== 1 && screen.pills && input.pills) {
     for (const p of input.pills) {
       screen.pills.push({ ...p, x: p.x * zoom, y: p.y * zoom, w: p.w * zoom, h: p.h * zoom });
     }
+  }
+  if (zoom !== 1 && screen.marks && input.marks) {
+    for (const st of input.marks.stations) {
+      screen.marks.stations.push({ ...st, x: st.x * zoom, y: st.y * zoom, r: st.r * zoom });
+    }
+    const wip = input.marks.wip;
+    screen.marks.wip = wip && {
+      ...wip,
+      x: wip.x * zoom,
+      y: wip.y * zoom,
+      r: wip.r * zoom,
+      lineW: wip.lineW * zoom,
+    };
   }
   if (zoom !== 1 && screen.heads && input.heads) {
     for (const h of input.heads) {
@@ -251,8 +299,11 @@ function drawWipRow(input: DrawInput, wip: WipRow): void {
   ctx.beginPath();
   ctx.arc(x, y, m.stationR, 0, Math.PI * 2);
   ctx.fill();
-  ctx.stroke();
+  if (!input.wipRingOver) ctx.stroke();
   ctx.restore();
+  if (input.marks) {
+    input.marks.wip = { x, y, r: m.stationR, lineW: m.lineW * 0.7, color: theme.foreground };
+  }
 
   // Label.
   ctx.textBaseline = "middle";
@@ -370,10 +421,15 @@ function drawLanes(input: DrawInput, range: Range): void {
   const alphaOf = (laneId: number) =>
     highlight === null || laneId === highlight ? lineAlpha : FADED_LANE;
 
+  // A merged branch being revealed is drawn on its own, after the others.
+  const reveal = input.reveal ?? null;
+  const revealed = (lane: Lane | undefined) =>
+    reveal !== null && !!lane && lane.forked && lane.firstRow === reveal.row;
+
   for (const focusedPass of passes) {
     // Straight vertical parts of the lanes.
     for (const lane of meta.lanes) {
-      if (!inPass(lane.id, focusedPass)) continue;
+      if (!inPass(lane.id, focusedPass) || revealed(lane)) continue;
       const vertical = laneVerticalRange(lane);
       if (!vertical || vertical.to < range.first - 1 || vertical.from > range.last + 1) continue;
       const x = colX(lane.col, m);
@@ -392,7 +448,7 @@ function drawLanes(input: DrawInput, range: Range): void {
       if (!data) continue;
       for (const edge of data.edges) {
         const lane = meta.lanes[edge.lane];
-        if (!lane || !inPass(lane.id, focusedPass)) continue;
+        if (!lane || !inPass(lane.id, focusedPass) || revealed(lane)) continue;
         const left = Math.min(colX(edge.fromCol, m), colX(edge.toCol, m));
         const right = Math.max(colX(edge.fromCol, m), colX(edge.toCol, m));
         if (right < minX || left > maxX) continue;
@@ -409,6 +465,8 @@ function drawLanes(input: DrawInput, range: Range): void {
     }
   }
 
+  if (reveal) drawRevealed(input, reveal, revealed, alphaOf);
+
   // Stations on top of the lines.
   for (let row = range.first; row <= range.last; row++) {
     const data = input.getRow(row);
@@ -417,6 +475,13 @@ function drawLanes(input: DrawInput, range: Range): void {
     if (x < minX || x > maxX) continue;
     const lane = meta.lanes[data.lane];
     ctx.globalAlpha = inFocus(input, data) ? 1 : FADED_LANE;
+    input.marks?.stations.push({
+      row,
+      x: x + input.graphX - input.graphScrollX,
+      y: rowCenterY(row, m) - input.scrollTop + input.topInset,
+      r: m.stationR,
+      color: laneColor(theme.palette, lane?.color ?? null),
+    });
     drawStation(
       ctx,
       x,
@@ -429,6 +494,52 @@ function drawLanes(input: DrawInput, range: Range): void {
   }
   ctx.globalAlpha = 1;
   ctx.restore();
+}
+
+/**
+ * The lanes that leave the commit of `reveal.row`, drawn from their far end up to `progress` of
+ * their length: the merged branch running into its merge. The context is that of `drawLanes`.
+ */
+function drawRevealed(
+  input: DrawInput,
+  reveal: { row: number; progress: number },
+  revealed: (lane: Lane | undefined) => boolean,
+  alphaOf: (laneId: number) => number,
+): void {
+  const { ctx, meta, theme, metrics: m } = input;
+  const data = input.getRow(reveal.row);
+  if (!data) return;
+  for (const edge of data.edges) {
+    const lane = meta.lanes[edge.lane];
+    if (!lane || !revealed(lane)) continue;
+    const y = rowCenterY(reveal.row, m);
+    const path = connectorPath(edge, y, m);
+    const vertical = laneVerticalRange(lane);
+    const bottom = vertical ? rowCenterY(vertical.to, m) : y + m.rowH;
+    // Length of the connector (a straight part, a quarter turn, a straight part) and of the line.
+    const turn = Math.min(m.cornerR, Math.abs(colX(edge.toCol, m) - colX(edge.fromCol, m)), m.rowH);
+    const connector =
+      Math.abs(colX(edge.toCol, m) - colX(edge.fromCol, m)) -
+      turn +
+      (Math.PI / 2) * turn +
+      m.rowH -
+      turn;
+    const length = connector + Math.max(0, bottom - (y + m.rowH));
+    ctx.globalAlpha = alphaOf(lane.id);
+    ctx.strokeStyle = laneColor(theme.palette, lane.color);
+    ctx.setLineDash([length * reveal.progress, length + 1]);
+    ctx.lineDashOffset = -length * (1 - reveal.progress);
+    ctx.beginPath();
+    for (const command of path) {
+      if (command[0] === "M") ctx.moveTo(command[1], command[2]);
+      else if (command[0] === "L") ctx.lineTo(command[1], command[2]);
+      else ctx.quadraticCurveTo(command[1], command[2], command[3], command[4]);
+    }
+    ctx.lineTo(colX(edge.toCol, m), bottom);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+  }
 }
 
 function drawStation(
@@ -637,6 +748,7 @@ function drawRefs(input: DrawInput, range: Range): void {
           ref: group.primary,
           row,
           badge: { id: label.badge.id, title: label.badge.title },
+          members: membersOf(group),
         });
       }
       input.pills?.push({
@@ -646,6 +758,7 @@ function drawRefs(input: DrawInput, range: Range): void {
         h: height,
         ref: group.primary,
         row,
+        members: membersOf(group),
       });
       x += label.width + 4;
       shown++;
@@ -670,6 +783,7 @@ function drawRefs(input: DrawInput, range: Range): void {
         ref: groups[shown].primary,
         row,
         more: groups.slice(shown).map((g) => ({ label: describeGroup(g), ref: g.primary })),
+        members: groups.slice(shown).flatMap(membersOf),
       });
       x += w + 4;
     }
