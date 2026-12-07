@@ -139,6 +139,8 @@ export interface DemoWorktreeDeps {
   headId: () => string;
   /** Adds a commit on top of the demo graph and returns its id. */
   addCommit: (summary: string) => string;
+  /** Takes the commit off the top of the demo graph, HEAD going back to its parent. */
+  removeCommit: (id: string) => void;
   /** Tells the app that the working tree or the activity changed. */
   changed: () => void;
   /** Adds what the demo merge knows (operation in progress, conflicts) to every status. */
@@ -392,6 +394,7 @@ export function createDemoWorktree(deps: DemoWorktreeDeps) {
     },
     undoCommit: async (_before: string | null, after: string): Promise<WorkingStatus> => {
       guard();
+      deps.removeCommit(after);
       for (const back of committed.get(after) ?? []) {
         const existing = find(back.path);
         if (existing) existing.staged = back.staged;

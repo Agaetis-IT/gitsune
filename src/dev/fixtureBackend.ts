@@ -23,6 +23,8 @@ export async function createFixtureBackend(): Promise<RepoBackend> {
   let data: Fixture = structuredClone({ meta: recorded.meta, rows: recorded.rows });
   const listeners = new Set<(repoId: string) => void>();
   let simulated = 0;
+  /** The lanes as they were before each commit added on top, to put them back on an undo. */
+  const lanesBefore = new Map<string, GraphMeta["lanes"]>();
 
   const refsOf = (fixture: Fixture): RefInfo[] =>
     fixture.meta.refs.map((r) => ({
@@ -92,7 +94,45 @@ export async function createFixtureBackend(): Promise<RepoBackend> {
       ),
     };
     data = { meta, rows: [newTop, ...rows] };
+    lanesBefore.set(id, old.meta.lanes);
     return id;
+  }
+
+  /**
+   * Takes the commit on top off the graph, like `git reset --soft` to its parent: every row moves
+   * up by one, and the refs on it (the head branch) go back to the parent.
+   */
+  function removeCommitOnTop(id: string): void {
+    const [top, ...rest] = data.rows;
+    if (top?.id !== id || rest.length === 0) {
+      throw new GitCommandError(
+        "other",
+        "HEAD has moved since that commit: it cannot be undone from here.",
+      );
+    }
+    const parent = rest[0];
+    const back = top.refs.map((ref) => ({ ...ref, target: parent.id }));
+    const rows = rest.map((r, i) => ({
+      ...r,
+      row: r.row - 1,
+      refs: i === 0 ? [...back, ...r.refs] : r.refs,
+    }));
+    const meta: GraphMeta = {
+      ...data.meta,
+      total: data.meta.total - 1,
+      lanes:
+        lanesBefore.get(id) ??
+        data.meta.lanes.map((lane) => ({
+          ...lane,
+          firstRow: Math.max(0, lane.firstRow - 1),
+          lastRow: Math.max(0, lane.lastRow - 1),
+        })),
+      refs: data.meta.refs.map((r) =>
+        r.row === 0 ? { ...r, target: parent.id, row: 0 } : { ...r, row: r.row - 1 },
+      ),
+    };
+    lanesBefore.delete(id);
+    data = { meta, rows };
   }
 
   /** Applies a change to the refs, in both the lists the graph reads, then announces it. */
@@ -156,6 +196,10 @@ export async function createFixtureBackend(): Promise<RepoBackend> {
       // A commit made in the app moves the branch: the graph refreshes like for any change.
       setTimeout(() => listeners.forEach((listener) => listener(info.id)), 50);
       return id;
+    },
+    removeCommit: (id) => {
+      removeCommitOnTop(id);
+      setTimeout(() => listeners.forEach((listener) => listener(info.id)), 50);
     },
     changed: () => activityListeners.forEach((listener) => listener(info.id)),
   });

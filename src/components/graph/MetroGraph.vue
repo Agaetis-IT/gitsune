@@ -791,14 +791,21 @@ function scrollToRow(row: number) {
 
 /**
  * Selects a row and scrolls it to the middle of the view. With `animate` (the default) the view
- * glides there and the commit sends a wave, so the eye finds it.
+ * glides there and the commit sends a wave, so the eye finds it. With `select: false` the view
+ * only goes there: the selection (a commit or the working tree) stays as it is.
  */
-function focusRow(row: number, { animate: animated = true }: { animate?: boolean } = {}) {
+function focusRow(
+  row: number,
+  {
+    animate: animated = true,
+    select: selecting = true,
+  }: { animate?: boolean; select?: boolean } = {},
+) {
   const el = scroller.value;
   if (!el || row < 0 || row >= props.meta.total) return;
   const m = metrics.value;
   const top = Math.max(0, rowTop(row, m) - (el.clientHeight - inset.value - m.rowH) / 2);
-  select(row);
+  if (selecting) select(row);
   if (!animated || prefersReducedMotion()) {
     el.scrollTop = top;
     return;
@@ -1032,6 +1039,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
       tabindex="0"
       role="listbox"
       aria-label="Commit graph"
+      :aria-description="`${meta.total} ${meta.total === 1 ? 'commit' : 'commits'}`"
       @scroll.passive="onScroll"
       @pointermove="onPointerMove"
       @pointerleave="onPointerLeave"
