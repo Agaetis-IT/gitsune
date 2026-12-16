@@ -1,7 +1,9 @@
 //! Cherry-pick, revert and reset, each with a way back.
 //!
-//! A cherry-pick or a revert that stops on conflicts is cancelled and reported: resolving
-//! conflicts comes with the merge milestone, and the repository is never left half-way.
+//! A cherry-pick or a revert that stops on conflicts is **left in progress**, like a merge: the
+//! result says so (`conflicts`) and the interface resolves them, then continues or aborts. One
+//! that stops for any other reason (an empty commit, say) is cancelled, so the repository is
+//! never left half-way without something to resolve.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,8 @@ pub struct CommitOpResult {
     /// HEAD before and after: what Undo needs.
     pub before: String,
     pub after: String,
+    /// The operation stopped on conflicts and is still in progress: HEAD has not moved.
+    pub conflicts: bool,
 }
 
 fn is_merge(ctx: &OpCtx, id: &str) -> Result<bool, GitError> {
@@ -75,7 +79,19 @@ fn replay(ctx: &OpCtx, verb: &str, spec: &str) -> Result<CommitOpResult, GitErro
         let error = super::cli::error_from(&output);
         let text = output.failure_text();
         let empty = text.contains("now empty") || text.contains("nothing to commit");
-        // Leave nothing half-done: an operation that stopped is cancelled.
+        // Conflicts are left for the user to resolve, as a merge does.
+        if !empty && error.kind == ErrorKind::Conflict && in_progress(ctx, head_ref)? {
+            let status = ctx.status()?;
+            if !status.conflicted.is_empty() {
+                return Ok(CommitOpResult {
+                    status,
+                    after: before.clone(),
+                    before,
+                    conflicts: true,
+                });
+            }
+        }
+        // Leave nothing else half-done: any other stop is cancelled.
         if in_progress(ctx, head_ref)? {
             let _ = ctx
                 .runner()
@@ -89,7 +105,7 @@ fn replay(ctx: &OpCtx, verb: &str, spec: &str) -> Result<CommitOpResult, GitErro
             ErrorKind::Conflict => GitError::new(
                 ErrorKind::Conflict,
                 format!(
-                    "The {verb} conflicts with the current branch, so it was cancelled and nothing changed. Resolving conflicts comes in a later version."
+                    "The {verb} conflicts with the current branch, so it was cancelled and nothing changed."
                 ),
             ),
             _ => error,
@@ -100,6 +116,7 @@ fn replay(ctx: &OpCtx, verb: &str, spec: &str) -> Result<CommitOpResult, GitErro
         status: ctx.status()?,
         before,
         after,
+        conflicts: false,
     })
 }
 

@@ -928,6 +928,8 @@ export interface CommitOpResult {
   status: WorkingStatus;
   before: string;
   after: string;
+  /** It stopped on conflicts and is still in progress: HEAD has not moved. */
+  conflicts: boolean;
 }
 
 /** `soft` keeps the changes staged, `mixed` unstages them, `hard` discards them. */

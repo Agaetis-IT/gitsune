@@ -106,15 +106,15 @@ export function createDemoStash(hooks: Hooks) {
       if (commit.startsWith("c0")) {
         throw new GitCommandError(
           "conflict",
-          "The cherry-pick conflicts with the current branch, so it was cancelled and nothing changed.",
+          "The cherry-pick conflicts with the current branch.",
         );
       }
-      return { status, before: status.head ?? id("be"), after: id("af") };
+      return { status, before: status.head ?? id("be"), after: id("af"), conflicts: false };
     },
     revert: async (): Promise<CommitOpResult> => {
       guard();
       const status = await hooks.status();
-      return { status, before: status.head ?? id("be"), after: id("af") };
+      return { status, before: status.head ?? id("be"), after: id("af"), conflicts: false };
     },
     undoReplay: async () => {
       guard();
