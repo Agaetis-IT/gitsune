@@ -2,7 +2,15 @@ import type { GraphMeta, GraphRow, Lane, RefInfo } from "@/lib/api";
 import { connectorPath, laneVerticalRange, visibleRows } from "./geometry";
 import type { PrBadge } from "../prStatus";
 import { drawIcon, type IconName } from "./icons";
-import { colX, type Density, type Metrics, rowCenterY, rowTop, unscaleMetrics } from "./metrics";
+import {
+  colX,
+  type Density,
+  type Metrics,
+  rowCenterY,
+  rowHeight,
+  rowTop,
+  unscaleMetrics,
+} from "./metrics";
 import { contrastText, laneColor, type Palette } from "./palette";
 import { contrastRatio } from "@/lib/theme/types";
 import { initialsOf, isDarkBackground, personColor, personKey } from "./people";
@@ -144,10 +152,14 @@ export interface PillRect {
   row: number;
   /** For the pull request badge of a label: the pull request it opens when clicked. */
   badge?: { id: number; title: string };
-  /** For the `+N` label: the labels it stands for, to list them when it is clicked. */
+  /** For the `+N` label: the labels it stands for, to open the row when it is clicked. */
   more?: Array<{ label: string; ref: RefInfo }>;
+  /** For the label that folds an opened row. */
+  fold?: true;
   /** The full names of the refs the label stands for (a branch and its remote copies). */
   members?: string[];
+  /** For a label whose name was cut to fit: what it says in full, for a bubble. */
+  tip?: string;
 }
 
 /** The full names of the refs of a label. */
@@ -387,7 +399,7 @@ function drawBands(input: DrawInput, range: Range): void {
     if (row === null || row < range.first || row > range.last) return;
     ctx.globalAlpha = alpha;
     ctx.fillStyle = theme.foreground;
-    ctx.fillRect(0, rowTop(row, m) - scrollTop, width, m.rowH);
+    ctx.fillRect(0, rowTop(row, m) - scrollTop, width, rowHeight(row, m));
     ctx.globalAlpha = 1;
   };
   // Every row is tinted in the color of its branch, faintly, to follow a line across the page.
@@ -398,14 +410,14 @@ function drawBands(input: DrawInput, range: Range): void {
     const faded = data !== undefined && !inFocus(input, data);
     ctx.globalAlpha = faded ? 0.02 : 0.07;
     ctx.fillStyle = laneColor(theme.palette, lane.color);
-    ctx.fillRect(0, rowTop(row, m) - scrollTop, width, m.rowH);
+    ctx.fillRect(0, rowTop(row, m) - scrollTop, width, rowHeight(row, m));
   }
   ctx.globalAlpha = 1;
   for (let row = range.first; row <= range.last; row++) {
     if (!input.matchRows.has(row)) continue;
     ctx.globalAlpha = 0.16;
     ctx.fillStyle = theme.highlight;
-    ctx.fillRect(0, rowTop(row, m) - scrollTop, width, m.rowH);
+    ctx.fillRect(0, rowTop(row, m) - scrollTop, width, rowHeight(row, m));
     ctx.globalAlpha = 1;
   }
   band(input.hoverRow, 0.05);
@@ -420,7 +432,12 @@ function drawBands(input: DrawInput, range: Range): void {
     const lane = row ? input.meta.lanes[row.lane] : undefined;
     ctx.globalAlpha = 0.2;
     ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
-    ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, width, m.rowH);
+    ctx.fillRect(
+      0,
+      rowTop(input.selectedRow, m) - scrollTop,
+      width,
+      rowHeight(input.selectedRow, m),
+    );
     ctx.globalAlpha = 1;
   }
 
@@ -432,10 +449,10 @@ function drawBands(input: DrawInput, range: Range): void {
     const y = rowTop(input.headRow, m) - scrollTop;
     ctx.globalAlpha = 0.14;
     ctx.fillStyle = color;
-    ctx.fillRect(0, y, width, m.rowH);
+    ctx.fillRect(0, y, width, rowHeight(input.headRow, m));
     ctx.globalAlpha = 1;
     ctx.fillStyle = color;
-    ctx.fillRect(0, y, 5, m.rowH);
+    ctx.fillRect(0, y, 5, rowHeight(input.headRow, m));
   }
 
   if (
@@ -447,7 +464,7 @@ function drawBands(input: DrawInput, range: Range): void {
     const row = input.getRow(input.selectedRow);
     const lane = row ? input.meta.lanes[row.lane] : undefined;
     ctx.fillStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
-    ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, 3, m.rowH);
+    ctx.fillRect(0, rowTop(input.selectedRow, m) - scrollTop, 3, rowHeight(input.selectedRow, m));
   }
 
   // The other end of a comparison: an outlined bar, so it reads apart from the selection.
@@ -458,7 +475,12 @@ function drawBands(input: DrawInput, range: Range): void {
     ctx.strokeStyle = lane ? laneColor(theme.palette, lane.color) : theme.foreground;
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 2]);
-    ctx.strokeRect(0.5, rowTop(compareRow, m) - scrollTop + 0.5, width - 1, m.rowH - 1);
+    ctx.strokeRect(
+      0.5,
+      rowTop(compareRow, m) - scrollTop + 0.5,
+      width - 1,
+      rowHeight(compareRow, m) - 1,
+    );
     ctx.setLineDash([]);
   }
 }
@@ -521,7 +543,7 @@ function drawLanes(input: DrawInput, range: Range): void {
         ctx.globalAlpha = alphaOf(lane.id);
         ctx.strokeStyle = laneColor(theme.palette, lane.color);
         ctx.beginPath();
-        for (const command of connectorPath(edge, rowCenterY(row, m), m)) {
+        for (const command of connectorPath(edge, rowCenterY(row, m), m, rowHeight(row, m))) {
           if (command[0] === "M") ctx.moveTo(command[1], command[2]);
           else if (command[0] === "L") ctx.lineTo(command[1], command[2]);
           else ctx.quadraticCurveTo(command[1], command[2], command[3], command[4]);
@@ -580,18 +602,19 @@ function drawRevealed(
     const lane = meta.lanes[edge.lane];
     if (!lane || !revealed(lane)) continue;
     const y = rowCenterY(reveal.row, m);
-    const path = connectorPath(edge, y, m);
+    const step = rowHeight(reveal.row, m);
+    const path = connectorPath(edge, y, m, step);
     const vertical = laneVerticalRange(lane);
-    const bottom = vertical ? rowCenterY(vertical.to, m) : y + m.rowH;
+    const bottom = vertical ? rowCenterY(vertical.to, m) : y + step;
     // Length of the connector (a straight part, a quarter turn, a straight part) and of the line.
     const turn = Math.min(m.cornerR, Math.abs(colX(edge.toCol, m) - colX(edge.fromCol, m)), m.rowH);
     const connector =
       Math.abs(colX(edge.toCol, m) - colX(edge.fromCol, m)) -
       turn +
       (Math.PI / 2) * turn +
-      m.rowH -
+      step -
       turn;
-    const length = connector + Math.max(0, bottom - (y + m.rowH));
+    const length = connector + Math.max(0, bottom - (y + step));
     ctx.globalAlpha = alphaOf(lane.id);
     ctx.strokeStyle = laneColor(theme.palette, lane.color);
     ctx.setLineDash([length * reveal.progress, length + 1]);
@@ -799,32 +822,44 @@ function drawRefs(input: DrawInput, range: Range): void {
     const height = Math.min(24, Math.round(m.rowH * 0.64));
     const left = 8;
     const room = columnW - left - 8;
+    // An opened row shows every label, one per line (the first one stays level with the station).
+    const opened = groups.length > 1 && m.openRows?.has(row) === true;
     let x = left;
     let shown = 0;
     let head: HeadMarker | null = null;
-    for (const group of groups) {
+    for (const [index, group] of groups.entries()) {
+      const stacked = opened && index > 0;
+      const gy = opened ? y + index * m.lineStep : y;
+      let gx = stacked ? left : x;
       const hidden = groups.length - shown;
-      const reserve = hidden > 1 ? 34 : 0;
+      const reserve = opened ? (index === 0 ? FOLD_W + 4 : 0) : hidden > 1 ? 34 : 0;
       // HEAD: a "you are here" dot in the color of the lane, ahead of its label.
       const dot = group.isHead ? HEAD_DOT_W : 0;
-      const label = pillLayout(ctx, group, room - (x + dot - left) - reserve, input);
-      if (shown > 0 && dot + label.width > room - (x - left) - reserve) break;
+      const label = pillLayout(ctx, group, room - (gx + dot - left) - reserve, input);
+      if (!opened && shown > 0 && dot + label.width > room - (gx - left) - reserve) break;
       if (group.isHead) {
-        const cx = x + HEAD_DOT_W - 9;
+        const cx = gx + HEAD_DOT_W - 9;
         if (input.heads) {
-          head = { x: cx, y: y + input.topInset, color, alpha: ctx.globalAlpha, rail: null };
-          input.heads.push(head);
+          const marker = {
+            x: cx,
+            y: gy + input.topInset,
+            color,
+            alpha: ctx.globalAlpha,
+            rail: null,
+          };
+          input.heads.push(marker);
+          if (index === 0) head = marker;
         } else {
-          drawHeadDot(ctx, cx, y, color);
+          drawHeadDot(ctx, cx, gy, color);
         }
-        x += HEAD_DOT_W;
+        gx += HEAD_DOT_W;
       }
-      drawPill(ctx, group, label, x, y, height, color, input);
+      drawPill(ctx, group, label, gx, gy, height, color, input);
       if (label.badge) {
         // Before the label itself, so a click on the badge finds it first.
         input.pills?.push({
-          x: x + label.width - 4 - BADGE_W,
-          y: y - height / 2 + input.topInset,
+          x: gx + label.width - 4 - BADGE_W,
+          y: gy - height / 2 + input.topInset,
           w: BADGE_W,
           h: height,
           ref: group.primary,
@@ -834,18 +869,49 @@ function drawRefs(input: DrawInput, range: Range): void {
         });
       }
       input.pills?.push({
-        x,
-        y: y - height / 2 + input.topInset,
+        x: gx,
+        y: gy - height / 2 + input.topInset,
         w: label.width,
         h: height,
         ref: group.primary,
         row,
         members: membersOf(group),
+        tip: label.text === group.name ? undefined : describeGroup(group),
       });
-      x += label.width + 4;
+      if (!stacked) x = gx + label.width + 4;
       shown++;
+      if (opened && index === 0) {
+        // The way back: a small label after the first one folds the row again.
+        ctx.beginPath();
+        ctx.roundRect(x, y - height / 2, FOLD_W, height, height / 2);
+        ctx.fillStyle = theme.muted;
+        ctx.globalAlpha *= 0.25;
+        ctx.fill();
+        ctx.globalAlpha = inFocus(input, data) ? 1 : FADED_TEXT;
+        // An arrow pointing up: the labels fold back into the row.
+        ctx.strokeStyle = theme.foreground;
+        ctx.lineWidth = 1.6;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(x + FOLD_W / 2 - 3.5, y + 2);
+        ctx.lineTo(x + FOLD_W / 2, y - 2);
+        ctx.lineTo(x + FOLD_W / 2 + 3.5, y + 2);
+        ctx.stroke();
+        input.pills?.push({
+          x,
+          y: y - height / 2 + input.topInset,
+          w: FOLD_W,
+          h: height,
+          ref: groups[0].primary,
+          row,
+          fold: true,
+          members: [],
+        });
+        x += FOLD_W + 4;
+      }
     }
-    if (shown < groups.length) {
+    if (!opened && shown < groups.length) {
       const text = `+${groups.length - shown}`;
       ctx.font = `600 11px ${FONT}`;
       const w = ctx.measureText(text).width + 12;
@@ -887,6 +953,8 @@ function drawRefs(input: DrawInput, range: Range): void {
   ctx.restore();
 }
 
+/** Width of the label that folds an opened row. */
+const FOLD_W = 22;
 const ICON = 12;
 const ICON_STEP = 15;
 /** Room of the pull request badge at the end of a label. */

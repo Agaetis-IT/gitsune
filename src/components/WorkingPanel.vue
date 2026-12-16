@@ -511,11 +511,11 @@ function onMessageKeydown(event: KeyboardEvent) {
                 @toggle="toggleFolder(item)"
               />
               <button
-                class="min-w-0 flex-1 truncate text-left text-xs font-semibold"
+                class="min-w-0 flex-1 text-left text-xs font-semibold"
                 :title="item.path"
                 @click="toggleFolded(item.path)"
               >
-                {{ item.name }}/
+                <span class="block truncate" :data-tip="item.path">{{ item.name }}/</span>
               </button>
               <span class="text-muted-foreground font-mono text-[11px]">{{
                 item.files.length
@@ -552,7 +552,15 @@ function onMessageKeydown(event: KeyboardEvent) {
                 >
                   {{ STATE[item.row.entry.state].letter }}
                 </span>
-                <span class="min-w-0 flex-1 truncate text-xs">{{ item.name }}</span>
+                <span
+                  class="min-w-0 flex-1 truncate text-xs"
+                  :data-tip="
+                    item.row.entry.oldPath
+                      ? `${item.row.entry.oldPath} → ${item.row.path}`
+                      : item.row.path
+                  "
+                  >{{ item.name }}</span
+                >
               </button>
               <span
                 v-if="item.row.stage === 'partial'"

@@ -31,6 +31,7 @@ import ConflictResolver from "@/components/ConflictResolver.vue";
 import HistoryDialogs from "@/components/HistoryDialogs.vue";
 import MergeDialogs from "@/components/MergeDialogs.vue";
 import NoticeHost from "@/components/NoticeHost.vue";
+import TruncationTip from "@/components/TruncationTip.vue";
 import RebaseDialog from "@/components/RebaseDialog.vue";
 import OperationBanner from "@/components/OperationBanner.vue";
 import RemoteDialogs from "@/components/RemoteDialogs.vue";
@@ -235,39 +236,6 @@ function openRefMenu(ref: RefInfo, x: number, y: number, commitId: string | null
     y,
   };
 }
-
-/** The list of what a `+N` label hides; choosing one opens the menu of that branch. */
-const moreMenu = ref<{
-  refs: RefInfo[];
-  commitId: string | null;
-  items: MenuItem[];
-  x: number;
-  y: number;
-} | null>(null);
-
-function onMoreRefs(target: {
-  items: Array<{ label: string; ref: RefInfo }>;
-  commit: GraphRow | undefined;
-  clientX: number;
-  clientY: number;
-}) {
-  moreMenu.value = {
-    refs: target.items.map((item) => item.ref),
-    commitId: target.commit?.id ?? null,
-    items: target.items.map((item, index) => ({ id: String(index), label: item.label })),
-    x: target.clientX,
-    y: target.clientY,
-  };
-}
-
-function onMoreSelect(id: string) {
-  const current = moreMenu.value;
-  moreMenu.value = null;
-  const ref = current?.refs[Number(id)];
-  if (current && ref) openRefMenu(ref, current.x, current.y, current.commitId);
-}
-
-watch(activeId, () => (moreMenu.value = null));
 
 // ---------- the "more" menu of the toolbar ----------
 
@@ -1270,7 +1238,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
             @wip-click="workspace.selectWip(active)"
             @lane-click="lanePopover = $event"
             @context-menu="onGraphMenu"
-            @more-refs="onMoreRefs"
             @activate="onActivate"
             @range="(first, last) => (visibleRows = [first, last])"
             @update:selected="workspace.select(active, $event)"
@@ -1420,14 +1387,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
       <RebaseDialog :tab="active" />
       <RemoteStatus :tab="active" />
       <ContextMenu
-        v-if="moreMenu"
-        :items="moreMenu.items"
-        :x="moreMenu.x"
-        :y="moreMenu.y"
-        @select="onMoreSelect"
-        @close="moreMenu = null"
-      />
-      <ContextMenu
         v-if="toolbarMenu"
         :items="toolbarMenu.items"
         :x="toolbarMenu.x"
@@ -1486,5 +1445,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
     />
     <SettingsDialog />
     <NoticeHost />
+    <TruncationTip />
   </div>
 </template>

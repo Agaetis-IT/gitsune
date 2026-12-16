@@ -12,14 +12,20 @@ import {
   type WipRow,
 } from "@/lib/metro/draw";
 import { isOnStation, laneAt, laneVerticalRange, rowAtY } from "@/lib/metro/geometry";
+import { groupRefs } from "@/lib/metro/refGroups";
 import {
   colX,
+  contentHeight,
   type Density,
   graphContentWidth,
+  type Metrics,
   metricsFor,
   rowCenterY,
+  rowHeight,
+  rowPositionAt,
   rowTop,
   scaleMetrics,
+  yOfRowPosition,
   ZOOM,
 } from "@/lib/metro/metrics";
 import { GRAPH_WIDTH_MIN, REFS_WIDTH, useGraphSettings } from "@/composables/useGraphSettings";
@@ -120,15 +126,6 @@ const emit = defineEmits<{
   activate: [target: { commit: GraphRow; ref: RefInfo | null }];
   /** The pull request badge of a branch label was clicked (`x`, `y`: in the window). */
   prClick: [target: { id: number; x: number; y: number }];
-  /** The `+N` label of a commit was clicked: the branches it hides (positions are window coordinates). */
-  moreRefs: [
-    target: {
-      items: Array<{ label: string; ref: RefInfo }>;
-      commit: GraphRow | undefined;
-      clientX: number;
-      clientY: number;
-    },
-  ];
   /** The first and last rows in view, to tell where the rest of the graph is. */
   range: [first: number, last: number];
   /** A lane line was clicked (position relative to this component); `null` for any other click. */
@@ -142,6 +139,37 @@ const viewW = ref(0);
 const viewH = ref(0);
 const hoverRow = ref<number | null>(null);
 const tooltip = ref<{ row: GraphRow; x: number; y: number } | null>(null);
+/** The full name of a ref label that is cut (drawn on the canvas, so no `title` to rely on). */
+const labelTip = ref<{ text: string; x: number; y: number } | null>(null);
+let labelTipTimer: ReturnType<typeof setTimeout> | undefined;
+let labelTipPill: PillRect | null = null;
+
+function hideLabelTip() {
+  clearTimeout(labelTipTimer);
+  labelTipPill = null;
+  labelTip.value = null;
+}
+
+function updateLabelTip(point: { x: number; y: number }) {
+  const pill =
+    lastPills.find(
+      (p) =>
+        p.tip && point.x >= p.x && point.x <= p.x + p.w && point.y >= p.y && point.y <= p.y + p.h,
+    ) ?? null;
+  if (pill && labelTipPill && pill.row === labelTipPill.row && pill.tip === labelTipPill.tip)
+    return;
+  if (!pill && !labelTipPill) return;
+  hideLabelTip();
+  if (!pill) return;
+  labelTipPill = pill;
+  labelTipTimer = setTimeout(() => {
+    labelTip.value = {
+      text: pill.tip ?? "",
+      x: Math.max(8, Math.min(pill.x, viewW.value - 300)),
+      y: pill.y + pill.h + 6 + HEADER_H,
+    };
+  }, 300);
+}
 
 const graphSettings = useGraphSettings();
 const { refsWidth, graphWidth, columns } = graphSettings;
@@ -151,11 +179,16 @@ const HEADER_H = 24;
 /** Room kept for the commit message when a column is resized. */
 const MESSAGE_MIN_W = 200;
 
-const metrics = computed(() => scaleMetrics(metricsFor(props.density, props.initials), props.zoom));
+/** Rows opened to show every label of their commit, one under the other (row -> labels). */
+const openRows = shallowRef<ReadonlyMap<number, number>>(new Map());
+const withOpenRows = (m: Metrics): Metrics => ({ ...m, openRows: openRows.value });
+const metrics = computed(() =>
+  withOpenRows(scaleMetrics(metricsFor(props.density, props.initials), props.zoom)),
+);
 const matchSet = computed(() => new Set(props.matches));
 /** Height taken by the pinned working tree row. */
 const inset = computed(() => (props.wip ? metrics.value.rowH : 0));
-const contentH = computed(() => props.meta.total * metrics.value.rowH + inset.value);
+const contentH = computed(() => contentHeight(props.meta.total, metrics.value) + inset.value);
 const graphContentW = computed(() => graphContentWidth(props.meta.maxCols, metrics.value));
 /** Left edge of the lane area: the column of branch labels comes first. */
 const graphX = computed(() =>
@@ -247,6 +280,37 @@ const trainSpan = computed(() => {
   const top = Math.max(span.top, head);
   return span.bottom - top < 4 ? null : { ...span, top };
 });
+/**
+ * The light of a lane is a layer over the canvas, so it would cross the stations. This cuts a
+ * hole in it for each station on its line (`span`: where it is, in the layer's coordinates).
+ */
+function lightMask(span: { x?: number; top?: number; bottom?: number; w?: number }) {
+  if (span.x === undefined || span.top === undefined || span.w === undefined) return {};
+  const left = span.x - span.w / 2;
+  const holes: string[] = [];
+  for (const st of marks.value.stations) {
+    const sx = st.x - graphX.value;
+    const sy = st.y - inset.value;
+    if (
+      Math.abs(sx - span.x) > st.r + span.w ||
+      sy < span.top - st.r ||
+      sy > (span.bottom ?? 0) + st.r
+    )
+      continue;
+    const r = st.r + 1.5;
+    holes.push(
+      `radial-gradient(circle at ${sx - left}px ${sy - span.top}px, transparent ${r}px, #000 ${r + 0.5}px)`,
+    );
+  }
+  if (holes.length === 0) return {};
+  const image = holes.join(", ");
+  return {
+    maskImage: image,
+    maskComposite: "intersect",
+    WebkitMaskImage: image,
+    WebkitMaskComposite: "source-in",
+  };
+}
 /** The station of HEAD as a signal while an operation is stopped. */
 const signal = computed(() =>
   props.alert && props.headRow !== null ? (stationAt.value.get(props.headRow) ?? null) : null,
@@ -459,10 +523,10 @@ let theme = readTheme();
 
 function visibleRange() {
   const m = metrics.value;
-  const first = Math.max(0, Math.floor(scrollTop / m.rowH));
+  const first = Math.max(0, Math.floor(rowPositionAt(scrollTop, m)));
   const last = Math.min(
     props.meta.total - 1,
-    Math.floor((scrollTop + viewH.value - inset.value) / m.rowH),
+    Math.floor(rowPositionAt(scrollTop + viewH.value - inset.value, m)),
   );
   return { first, last };
 }
@@ -483,10 +547,10 @@ function endReload() {
 
 /** Tells the parent which commit is at the top of the view, when it is known. */
 function reportTop() {
-  const row = Math.floor(scrollTop / metrics.value.rowH);
+  const row = Math.floor(rowPositionAt(scrollTop, metrics.value));
   const data = cache.getRow(row);
   if (!data) return;
-  const offset = scrollTop - row * metrics.value.rowH;
+  const offset = scrollTop - rowTop(row, metrics.value);
   if (reportedTop?.id === data.id && reportedTop.offset === offset) return;
   reportedTop = { id: data.id, offset };
   emit("update:topCommit", reportedTop);
@@ -577,6 +641,7 @@ function onScroll() {
   scrollLeft = el.scrollLeft;
   emit("update:scrollTop", scrollTop);
   tooltip.value = null;
+  hideLabelTip();
   reportTop();
   reportRange();
   loadVisible();
@@ -613,6 +678,8 @@ function onPointerMove(event: PointerEvent) {
     }
   }
   tooltip.value = next;
+  if (next) hideLabelTip();
+  else updateLabelTip(point);
   if (scroller.value) {
     const laneUnder =
       next === null && inGraph(point.x) && point.y >= inset.value
@@ -626,7 +693,11 @@ function onPointerMove(event: PointerEvent) {
     }
     const onMore = lastPills.some(
       (p) =>
-        p.more && point.x >= p.x && point.x <= p.x + p.w && point.y >= p.y && point.y <= p.y + p.h,
+        (p.more || p.fold) &&
+        point.x >= p.x &&
+        point.x <= p.x + p.w &&
+        point.y >= p.y &&
+        point.y <= p.y + p.h,
     );
     const onBadge = lastPills.find(
       (p) =>
@@ -646,6 +717,7 @@ let hoveredLane: number | null = null;
 
 function onPointerLeave() {
   tooltip.value = null;
+  hideLabelTip();
   hoveredLane = null;
   if (hoverRow.value !== null) {
     hoverRow.value = null;
@@ -688,19 +760,18 @@ function onClick(event: MouseEvent) {
     return;
   }
 
-  // The `+N` label lists the branches it hides.
-  const more = lastPills.find(
+  // The `+N` label opens its row, to show every branch of the commit; the arrow folds it back.
+  const toggle = lastPills.find(
     (p) =>
-      p.more && point.x >= p.x && point.x <= p.x + p.w && point.y >= p.y && point.y <= p.y + p.h,
+      (p.more || p.fold) &&
+      point.x >= p.x &&
+      point.x <= p.x + p.w &&
+      point.y >= p.y &&
+      point.y <= p.y + p.h,
   );
-  if (more?.more) {
+  if (toggle) {
     emit("laneClick", null);
-    emit("moreRefs", {
-      items: more.more,
-      commit: cache.getRow(more.row),
-      clientX: event.clientX,
-      clientY: event.clientY,
-    });
+    setOpen(toggle.row, !toggle.fold);
     return;
   }
 
@@ -783,9 +854,10 @@ function scrollToRow(row: number) {
   if (!el) return;
   const m = metrics.value;
   const top = rowTop(row, m);
+  const bottom = top + rowHeight(row, m);
   if (top < el.scrollTop) el.scrollTop = top;
-  else if (top + m.rowH > el.scrollTop + el.clientHeight - inset.value) {
-    el.scrollTop = top + m.rowH - (el.clientHeight - inset.value);
+  else if (bottom > el.scrollTop + el.clientHeight - inset.value) {
+    el.scrollTop = bottom - (el.clientHeight - inset.value);
   }
 }
 
@@ -831,9 +903,35 @@ function focusRow(
   el.scrollTo({ top, behavior: "smooth" });
 }
 
+/** Opens a row to show every label of its commit, one per line, or folds it back. */
+function setOpen(row: number, open: boolean) {
+  const next = new Map(openRows.value);
+  if (open) {
+    const data = cache.getRow(row);
+    const labels = data ? groupRefs(data.refs).length : 0;
+    if (labels < 2) return;
+    next.set(row, labels);
+  } else if (!next.delete(row)) return;
+  openRows.value = next;
+  hideLabelTip();
+  loadVisible();
+  reportRange();
+  scheduleDraw();
+  // The extra lines may reach below the view.
+  if (open) void nextTick(() => scrollToRow(row));
+}
+
 function onKeydown(event: KeyboardEvent) {
   const total = props.meta.total;
   if (total === 0) return;
+  if (event.key === "Escape" && openRows.value.size > 0) {
+    event.preventDefault();
+    openRows.value = new Map();
+    loadVisible();
+    reportRange();
+    scheduleDraw();
+    return;
+  }
   const page = Math.max(1, Math.floor((viewH.value - inset.value) / metrics.value.rowH) - 1);
   const current = props.selected ?? -1;
   const target: Record<string, number> = {
@@ -856,7 +954,7 @@ const { zoomTo, takeAnchor, onWheel, zoomPercent } = useGraphZoom({
   scroller,
   pointerPosition,
   centerY: () => viewH.value / 2,
-  rowAtY: (y) => (y - inset.value + scrollTop) / metrics.value.rowH,
+  rowAtY: (y) => rowPositionAt(y - inset.value + scrollTop, metrics.value),
   onZoom: (zoom) => emit("update:zoom", zoom),
 });
 
@@ -891,6 +989,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearTimeout(labelTipTimer);
   resizeObserver?.disconnect();
   themeObserver?.disconnect();
   if (frame) cancelAnimationFrame(frame);
@@ -911,6 +1010,8 @@ watch(
         }
       : null;
     cache.reset();
+    // Opened rows are numbered like the rows of the old graph: they are folded.
+    openRows.value = new Map();
     pendingSelect = null;
     hoverRow.value = null;
     tooltip.value = null;
@@ -923,7 +1024,7 @@ watch(
       reloadTimer = setTimeout(endReload, 1500);
       await nextTick();
       if (scroller.value) {
-        scroller.value.scrollTop = anchor.row * metrics.value.rowH + anchor.offset;
+        scroller.value.scrollTop = rowTop(anchor.row, metrics.value) + anchor.offset;
         scrollTop = scroller.value.scrollTop;
       }
       loadVisible();
@@ -948,16 +1049,18 @@ watch(
 watch(
   () => [props.density, props.initials, props.zoom] as const,
   async (_, [previousDensity, previousInitials, previousZoom]) => {
-    const before = scaleMetrics(metricsFor(previousDensity, previousInitials), previousZoom);
+    const before = withOpenRows(
+      scaleMetrics(metricsFor(previousDensity, previousInitials), previousZoom),
+    );
     const anchor = takeAnchor();
-    const topRow = scrollTop / before.rowH;
+    const topRow = rowPositionAt(scrollTop, before);
     const oldWidth = graphContentWidth(props.meta.maxCols, before);
     await nextTick();
     const el = scroller.value;
     if (el) {
       el.scrollTop = anchor
-        ? Math.max(0, anchor.row * metrics.value.rowH + inset.value - anchor.y)
-        : topRow * metrics.value.rowH;
+        ? Math.max(0, yOfRowPosition(anchor.row, metrics.value) + inset.value - anchor.y)
+        : yOfRowPosition(topRow, metrics.value);
       // The lanes grew or shrank: keep the same place in them.
       if (oldWidth > 0) el.scrollLeft = (scrollLeft / oldWidth) * graphContentW.value;
     }
@@ -984,6 +1087,7 @@ watch(
     props.prBadges,
     props.focusAuthor,
     wipTurning.value,
+    openRows.value,
   ],
   scheduleDraw,
 );
@@ -1067,7 +1171,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
             class="fx-flash"
             :style="{
               top: `${rowY(flash.row)}px`,
-              height: `${metrics.rowH}px`,
+              height: `${rowHeight(flash.row, metrics)}px`,
               background: rowColor(flash.row),
             }"
           />
@@ -1118,6 +1222,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
               height: `${trainSpan.bottom - trainSpan.top}px`,
               width: `${trainSpan.w}px`,
               '--fx-color': trainSpan.color,
+              ...lightMask(trainSpan),
             }"
           />
           <div
@@ -1130,6 +1235,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
               height: `${(glowSpan.bottom ?? 0) - (glowSpan.top ?? 0)}px`,
               width: `${glowSpan.w}px`,
               '--fx-color': glowSpan.color,
+              ...lightMask(glowSpan),
             }"
           />
           <template v-for="wave in rings" :key="wave.id">
@@ -1302,6 +1408,15 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
       >
         {{ zoomPercent }}%
       </button>
+    </div>
+
+    <div
+      v-if="labelTip"
+      role="tooltip"
+      class="bg-popover text-popover-foreground shadow-popover pointer-events-none absolute z-10 max-w-72 rounded-md border px-2 py-1 text-xs break-words whitespace-pre-wrap"
+      :style="{ left: `${labelTip.x}px`, top: `${labelTip.y}px` }"
+    >
+      {{ labelTip.text }}
     </div>
 
     <div

@@ -1,10 +1,22 @@
 <script setup lang="ts">
-import { Check, Copy, Loader } from "@lucide/vue";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FoldVertical,
+  LayoutList,
+  ListTree,
+  Loader,
+  UnfoldVertical,
+} from "@lucide/vue";
 import { computed, ref, watch } from "vue";
+import { useCommitFilesView } from "@/composables/useCommitFilesView";
 import { useFileMenu } from "@/composables/useFileMenu";
 import type { ChangeStatus, CommitDetail, FileChange, GraphRow } from "@/lib/api";
 import type { HostedRepo } from "@/lib/remoteUrl";
 import { diffBlocks } from "@/lib/diffBlocks";
+import { buildFileTree, folderPathsOf } from "@/lib/fileTree";
 import { splitTickets } from "@/lib/tickets";
 
 const props = defineProps<{
@@ -31,10 +43,30 @@ const { openFileMenu } = useFileMenu();
 const copied = ref(false);
 let resetTimer: ReturnType<typeof setTimeout> | undefined;
 
+const { view: filesView, setView: setFilesView } = useCommitFilesView();
+const collapsed = ref(new Set<string>());
+const files = computed(() => props.detail?.files ?? []);
+const fileTree = computed(() => buildFileTree(files.value, collapsed.value));
+const allFolded = computed(() => {
+  const paths = folderPathsOf(files.value);
+  return paths.length > 0 && paths.every((path) => collapsed.value.has(path));
+});
+function toggleFolded(path: string) {
+  const next = new Set(collapsed.value);
+  if (!next.delete(path)) next.add(path);
+  collapsed.value = next;
+}
+function toggleAllFolded() {
+  collapsed.value = allFolded.value ? new Set() : new Set(folderPathsOf(files.value));
+}
+const fileTitle = (file: FileChange) =>
+  file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
+
 watch(
   () => props.commit?.id,
   () => {
     copied.value = false;
+    collapsed.value = new Set();
   },
 );
 
@@ -212,58 +244,135 @@ function split(path: string): { dir: string; name: string } {
             >({{ detail.files.length }}{{ detail.filesTruncated ? "+" : "" }})</span
           >
           <Loader v-if="loading" class="size-3.5 animate-spin" />
+          <span class="ml-auto flex items-center gap-1.5">
+            <button
+              v-if="filesView === 'tree' && detail?.files.length"
+              class="text-muted-foreground hover:text-foreground rounded p-1"
+              :aria-label="allFolded ? 'Expand all folders' : 'Collapse all folders'"
+              :title="allFolded ? 'Expand all folders' : 'Collapse all folders'"
+              @click="toggleAllFolded"
+            >
+              <component :is="allFolded ? UnfoldVertical : FoldVertical" class="size-3.5" />
+            </button>
+            <span
+              class="inline-flex overflow-hidden rounded-md border"
+              role="group"
+              aria-label="Layout of the changed files"
+            >
+              <button
+                v-for="option in [
+                  { id: 'path', label: 'One path per file', icon: LayoutList },
+                  { id: 'tree', label: 'Tree of folders', icon: ListTree },
+                ] as const"
+                :key="option.id"
+                class="hover:bg-accent p-1"
+                :class="
+                  filesView === option.id ? 'bg-accent text-foreground' : 'text-muted-foreground'
+                "
+                :aria-pressed="filesView === option.id"
+                :aria-label="option.label"
+                :title="option.label"
+                @click="setFilesView(option.id)"
+              >
+                <component :is="option.icon" class="size-3.5" />
+              </button>
+            </span>
+          </span>
         </h3>
         <p v-if="error" class="text-destructive text-xs" role="alert">{{ error }}</p>
         <p v-else-if="detail && !detail.files.length" class="text-muted-foreground text-xs">
           No file changes (empty commit).
         </p>
         <ul v-if="detail" class="-mx-1">
-          <li v-for="file in detail.files" :key="file.path">
-            <button
-              class="hover:bg-accent flex w-full items-center gap-2 rounded px-1 py-1 text-left"
-              :class="{ 'bg-accent': file.path === openPath }"
-              :title="file.oldPath ? `${file.oldPath} → ${file.path}` : file.path"
-              @click="emit('openFile', file)"
-              @contextmenu="openFileMenu(file.path, $event)"
+          <template
+            v-for="item in filesView === 'tree'
+              ? fileTree
+              : files.map((file) => ({ kind: 'file' as const, item: file, name: '', depth: 0 }))"
+            :key="item.kind === 'folder' ? `d:${item.path}` : item.item.path"
+          >
+            <li
+              v-if="item.kind === 'folder'"
+              class="hover:bg-accent flex items-center gap-1 rounded py-1 pr-1"
+              :style="{ paddingLeft: `${4 + item.depth * 14}px` }"
             >
-              <span
-                class="w-4 shrink-0 text-center text-xs font-bold"
-                :class="STATUS[file.status].classes"
-                :title="STATUS[file.status].label"
+              <button
+                class="text-muted-foreground hover:text-foreground rounded p-0.5"
+                :aria-expanded="!item.collapsed"
+                :aria-label="`${item.collapsed ? 'Expand' : 'Collapse'} ${item.path}`"
+                @click="toggleFolded(item.path)"
               >
-                {{ STATUS[file.status].letter }}
-              </span>
-              <span class="min-w-0 flex-1 truncate text-xs">
-                <span class="text-muted-foreground">{{ split(file.path).dir }}</span>{{
-                  split(file.path).name
-                }}
-              </span>
-              <span v-if="file.binary" class="text-muted-foreground shrink-0 text-[10px]">bin</span>
-              <span
-                v-else-if="file.additions !== null"
-                class="shrink-0 font-mono text-[10px] leading-none"
+                <component :is="item.collapsed ? ChevronRight : ChevronDown" class="size-3.5" />
+              </button>
+              <button
+                class="min-w-0 flex-1 text-left text-xs font-semibold"
+                @click="toggleFolded(item.path)"
               >
-                <span class="text-status-added">+{{ file.additions }}</span>
-                <span class="text-status-deleted"> −{{ file.deletions }}</span>
-              </span>
-              <span
-                v-if="!file.binary && file.additions !== null"
-                class="flex shrink-0 gap-px"
-                aria-hidden="true"
+                <span class="block truncate" :data-tip="item.path">{{ item.name }}/</span>
+              </button>
+              <span class="text-muted-foreground font-mono text-[11px]">{{
+                item.files.length
+              }}</span>
+            </li>
+            <li v-else>
+              <button
+                class="hover:bg-accent flex w-full items-center gap-2 rounded px-1 py-1 text-left"
+                :class="{ 'bg-accent': item.item.path === openPath }"
+                :title="fileTitle(item.item)"
+                :style="
+                  filesView === 'tree'
+                    ? { paddingLeft: `${4 + item.depth * 14 + 20}px` }
+                    : undefined
+                "
+                @click="emit('openFile', item.item)"
+                @contextmenu="openFileMenu(item.item.path, $event)"
               >
-                <i
-                  v-for="(block, index) in diffBlocks(file.additions, file.deletions ?? 0)"
-                  :key="index"
-                  class="size-[7px] rounded-[2px]"
-                  :class="{
-                    'bg-status-added': block === 'added',
-                    'bg-status-deleted': block === 'deleted',
-                    'bg-muted-foreground/20': block === 'none',
-                  }"
-                />
-              </span>
-            </button>
-          </li>
+                <span
+                  class="w-4 shrink-0 text-center text-xs font-bold"
+                  :class="STATUS[item.item.status].classes"
+                  :title="STATUS[item.item.status].label"
+                >
+                  {{ STATUS[item.item.status].letter }}
+                </span>
+                <span class="min-w-0 flex-1 truncate text-xs" :data-tip="fileTitle(item.item)">
+                  <template v-if="filesView === 'tree'">{{ item.name }}</template>
+                  <template v-else>
+                    <span class="text-muted-foreground">{{ split(item.item.path).dir }}</span>{{
+                      split(item.item.path).name
+                    }}
+                  </template>
+                </span>
+                <span v-if="item.item.binary" class="text-muted-foreground shrink-0 text-[10px]"
+                  >bin</span
+                >
+                <span
+                  v-else-if="item.item.additions !== null"
+                  class="shrink-0 font-mono text-[10px] leading-none"
+                >
+                  <span class="text-status-added">+{{ item.item.additions }}</span>
+                  <span class="text-status-deleted"> −{{ item.item.deletions }}</span>
+                </span>
+                <span
+                  v-if="!item.item.binary && item.item.additions !== null"
+                  class="flex shrink-0 gap-px"
+                  aria-hidden="true"
+                >
+                  <i
+                    v-for="(block, index) in diffBlocks(
+                      item.item.additions,
+                      item.item.deletions ?? 0,
+                    )"
+                    :key="index"
+                    class="size-[7px] rounded-[2px]"
+                    :class="{
+                      'bg-status-added': block === 'added',
+                      'bg-status-deleted': block === 'deleted',
+                      'bg-muted-foreground/20': block === 'none',
+                    }"
+                  />
+                </span>
+              </button>
+            </li>
+          </template>
         </ul>
       </section>
     </template>
