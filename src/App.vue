@@ -31,6 +31,7 @@ import ConflictResolver from "@/components/ConflictResolver.vue";
 import HistoryDialogs from "@/components/HistoryDialogs.vue";
 import MergeDialogs from "@/components/MergeDialogs.vue";
 import NoticeHost from "@/components/NoticeHost.vue";
+import TruncationTip from "@/components/TruncationTip.vue";
 import RebaseDialog from "@/components/RebaseDialog.vue";
 import OperationBanner from "@/components/OperationBanner.vue";
 import RemoteDialogs from "@/components/RemoteDialogs.vue";
@@ -1486,5 +1487,6 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
     />
     <SettingsDialog />
     <NoticeHost />
+    <TruncationTip />
   </div>
 </template>
