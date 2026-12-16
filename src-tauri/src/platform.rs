@@ -343,6 +343,7 @@ pub fn common_tool_dirs(os: Os, home: &str) -> Vec<String> {
                 "/opt/homebrew/sbin",
                 "/usr/local/bin",
                 "/usr/local/sbin",
+                "/usr/local/share/dotnet",
             ],
             &[
                 ".bun/bin",
@@ -350,6 +351,8 @@ pub fn common_tool_dirs(os: Os, home: &str) -> Vec<String> {
                 ".cargo/bin",
                 ".deno/bin",
                 ".local/bin",
+                ".dotnet",
+                ".dotnet/tools",
                 "Library/pnpm",
             ],
             '/',
@@ -360,6 +363,8 @@ pub fn common_tool_dirs(os: Os, home: &str) -> Vec<String> {
                 "/usr/local/sbin",
                 "/snap/bin",
                 "/home/linuxbrew/.linuxbrew/bin",
+                "/usr/share/dotnet",
+                "/usr/lib/dotnet",
             ],
             &[
                 ".bun/bin",
@@ -367,6 +372,8 @@ pub fn common_tool_dirs(os: Os, home: &str) -> Vec<String> {
                 ".cargo/bin",
                 ".deno/bin",
                 ".local/bin",
+                ".dotnet",
+                ".dotnet/tools",
                 ".local/share/pnpm",
             ],
             '/',
@@ -578,6 +585,9 @@ mod tests {
         let mac = common_tool_dirs(Os::Mac, "/Users/fakename");
         assert!(mac.contains(&"/opt/homebrew/bin".to_string()));
         assert!(mac.contains(&"/Users/fakename/Library/pnpm".to_string()));
+        assert!(mac.contains(&"/usr/local/share/dotnet".to_string()));
+        assert!(mac.contains(&"/Users/fakename/.dotnet".to_string()));
+        assert!(mac.contains(&"/Users/fakename/.dotnet/tools".to_string()));
         let linux = common_tool_dirs(Os::Linux, "/home/fakename/");
         assert!(linux.contains(&"/snap/bin".to_string()));
         assert!(linux.contains(&"/home/fakename/.cargo/bin".to_string()));
