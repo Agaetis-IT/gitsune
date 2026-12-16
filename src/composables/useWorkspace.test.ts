@@ -219,8 +219,14 @@ function fakeBackend(overrides: Partial<RepoBackend> = {}) {
       status: cleanStatus(),
       before: "b".repeat(40),
       after: "a".repeat(40),
+      conflicts: false,
     }),
-    revert: async () => ({ status: cleanStatus(), before: "b".repeat(40), after: "a".repeat(40) }),
+    revert: async () => ({
+      status: cleanStatus(),
+      before: "b".repeat(40),
+      after: "a".repeat(40),
+      conflicts: false,
+    }),
     undoReplay: async () => cleanStatus(),
     reset: async (_repoId, target) => ({
       status: cleanStatus(),
@@ -2769,6 +2775,7 @@ describe("stash, cherry-pick, revert and reset", () => {
       status: cleanStatus(),
       before: "b".repeat(40),
       after: "a".repeat(40),
+      conflicts: false,
     }));
     const { workspace, tab } = await openWorktree(cleanStatus(), { cherryPick, undoReplay });
     await workspace.cherryPick(tab, target);
@@ -2782,7 +2789,7 @@ describe("stash, cherry-pick, revert and reset", () => {
     expect(lastOf(workspace.notices.value)?.text).toBe("Reverted ccccccc.");
   });
 
-  it("a cherry-pick that conflicts is a notice, not a half-done state", async () => {
+  it("a cherry-pick that fails for another reason is a notice", async () => {
     const { workspace, tab } = await openWorktree(cleanStatus(), {
       cherryPick: async () => {
         throw new GitCommandError("conflict", "The cherry-pick conflicts, nothing changed.");
@@ -2947,6 +2954,34 @@ describe("merge and conflicts", () => {
     });
     await workspace.undoLast(tab);
     expect(tab.writeError).toBeTruthy();
+  });
+
+  it("a cherry-pick or a revert that conflicts opens the resolver and offers no undo", async () => {
+    const pick = { id: "c".repeat(40), label: "ccccccc" };
+    const stopped = async () => ({
+      status: {
+        ...conflicted("b.txt", "a.txt"),
+        operation: { kind: "cherryPick" as const, message: "" },
+      },
+      before: "b".repeat(40),
+      after: "b".repeat(40),
+      conflicts: true,
+    });
+    const { workspace, tab } = await openWorktree(cleanStatus(), {
+      cherryPick: stopped,
+      revert: stopped,
+    });
+    await workspace.cherryPick(tab, pick);
+    expect(tab.status?.operation?.kind).toBe("cherryPick");
+    expect(tab.resolverPath).toBe("b.txt");
+    expect(lastOf(workspace.notices.value)).toMatchObject({ kind: "error" });
+    expect(lastOf(workspace.notices.value)?.text).toContain("Cherry-picking");
+    expect(lastOf(workspace.notices.value)?.action).toBeUndefined();
+
+    tab.resolverPath = null;
+    await workspace.revert(tab, pick);
+    expect(tab.resolverPath).toBe("b.txt");
+    expect(lastOf(workspace.notices.value)?.text).toContain("Reverting");
   });
 
   it("a squash merge tells the user to commit, and an up-to-date merge says there is nothing to do", async () => {
