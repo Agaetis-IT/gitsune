@@ -361,7 +361,7 @@ function onRefClick(ref: RefInfo) {
                   :is="row.collapsed ? Folder : FolderOpen"
                   class="text-muted-foreground size-3.5 shrink-0"
                 />
-                <span class="truncate">{{ row.name }}</span>
+                <span class="truncate" :data-tip="row.path">{{ row.name }}</span>
                 <span
                   v-if="row.collapsed && row.hasHead"
                   class="bg-primary size-1.5 shrink-0 rounded-full"
@@ -402,7 +402,11 @@ function onRefClick(ref: RefInfo) {
                 :title="row.ref.fullName"
                 @click="onRefClick(row.ref)"
               >
-                <span class="truncate" :class="{ 'font-semibold': row.ref.isHead }">
+                <span
+                  class="truncate"
+                  :class="{ 'font-semibold': row.ref.isHead }"
+                  :data-tip="row.ref.name"
+                >
                   <template v-if="parts(row.label)">
                     {{ parts(row.label)?.before
                     }}<mark class="bg-primary/20 rounded-sm text-inherit">{{
@@ -515,6 +519,7 @@ function onRefClick(ref: RefInfo) {
                 <span
                   class="block truncate"
                   :class="{ 'font-semibold': samePath(tree.path, tab.path) }"
+                  :data-tip="tree.path"
                 >
                   {{ folderName(tree.path) }}
                 </span>

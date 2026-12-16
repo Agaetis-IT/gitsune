@@ -10,18 +10,82 @@ export interface Metrics {
   cornerR: number;
   /** Space left and right of the lane columns. */
   graphPad: number;
+  /** Distance between two stacked labels of a row that is opened (see `openRows`). */
+  lineStep: number;
+  /**
+   * Rows opened to show every label of their commit, one under the other: row -> number of
+   * labels. Such a row is taller (by `lineStep` for each label after the first); its station
+   * and its text stay on the first line.
+   */
+  openRows?: ReadonlyMap<number, number>;
 }
 
 export const METRICS: Record<Density, Metrics> = {
-  compact: { rowH: 28, colW: 18, lineW: 3.5, stationR: 5, cornerR: 9, graphPad: 14 },
-  detailed: { rowH: 46, colW: 24, lineW: 5, stationR: 7, cornerR: 12, graphPad: 16 },
+  compact: { rowH: 28, colW: 18, lineW: 3.5, stationR: 5, cornerR: 9, graphPad: 14, lineStep: 22 },
+  detailed: { rowH: 46, colW: 24, lineW: 5, stationR: 7, cornerR: 12, graphPad: 16, lineStep: 28 },
 };
 
 export const colX = (col: number, m: Metrics): number => m.graphPad + col * m.colW;
 
-export const rowTop = (row: number, m: Metrics): number => row * m.rowH;
+/** Extra height of a row opened for `lines` labels. */
+const extraOf = (lines: number, m: Metrics): number => Math.max(0, lines - 1) * m.lineStep;
 
-export const rowCenterY = (row: number, m: Metrics): number => row * m.rowH + m.rowH / 2;
+const sortedCache = new WeakMap<
+  ReadonlyMap<number, number>,
+  { step: number; list: Array<[row: number, extra: number]> }
+>();
+
+/** The opened rows in order, with the extra height each adds. */
+function openList(m: Metrics): Array<[row: number, extra: number]> {
+  const open = m.openRows;
+  if (!open || open.size === 0) return [];
+  const known = sortedCache.get(open);
+  if (known && known.step === m.lineStep) return known.list;
+  const list = [...open]
+    .map(([row, lines]): [number, number] => [row, extraOf(lines, m)])
+    .sort((a, b) => a[0] - b[0]);
+  sortedCache.set(open, { step: m.lineStep, list });
+  return list;
+}
+
+/** Height of a row: `rowH`, and more when it is opened. */
+export const rowHeight = (row: number, m: Metrics): number =>
+  m.rowH + extraOf(m.openRows?.get(row) ?? 1, m);
+
+export function rowTop(row: number, m: Metrics): number {
+  let top = row * m.rowH;
+  for (const [open, extra] of openList(m)) {
+    if (open >= row) break;
+    top += extra;
+  }
+  return top;
+}
+
+/** The station of a row, and its first line of labels, are at the middle of its first `rowH`. */
+export const rowCenterY = (row: number, m: Metrics): number => rowTop(row, m) + m.rowH / 2;
+
+/** Height of `total` rows. */
+export const contentHeight = (total: number, m: Metrics): number =>
+  total * m.rowH + openList(m).reduce((sum, [, extra]) => sum + extra, 0);
+
+/** Where a height (content coordinates) is, as a row and the part of that row above it (0 to 1). */
+export function rowPositionAt(y: number, m: Metrics): number {
+  let offset = 0;
+  for (const [open, extra] of openList(m)) {
+    const top = open * m.rowH + offset;
+    if (y < top) break;
+    const height = m.rowH + extra;
+    if (y < top + height) return open + (y - top) / height;
+    offset += extra;
+  }
+  return (y - offset) / m.rowH;
+}
+
+/** The height (content coordinates) of a position given by `rowPositionAt`. */
+export function yOfRowPosition(position: number, m: Metrics): number {
+  const row = Math.max(0, Math.floor(position));
+  return rowTop(row, m) + (position - row) * rowHeight(row, m);
+}
 
 /** Width needed to draw `maxCols` columns. */
 export function graphContentWidth(maxCols: number, m: Metrics): number {
@@ -30,8 +94,16 @@ export function graphContentWidth(maxCols: number, m: Metrics): number {
 
 /** Larger stations, so that two initials fit in them. */
 export const INITIALS_METRICS: Record<Density, Metrics> = {
-  compact: { rowH: 30, colW: 24, lineW: 3.5, stationR: 10, cornerR: 10, graphPad: 16 },
-  detailed: { rowH: 50, colW: 32, lineW: 5, stationR: 13, cornerR: 13, graphPad: 18 },
+  compact: {
+    rowH: 30,
+    colW: 24,
+    lineW: 3.5,
+    stationR: 10,
+    cornerR: 10,
+    graphPad: 16,
+    lineStep: 23,
+  },
+  detailed: { rowH: 50, colW: 32, lineW: 5, stationR: 13, cornerR: 13, graphPad: 18, lineStep: 28 },
 };
 
 /** The sizes to use: with initials in the stations they are bigger. */
@@ -56,6 +128,8 @@ export function scaleMetrics(m: Metrics, zoom: number): Metrics {
     stationR: m.stationR * zoom,
     cornerR: m.cornerR * zoom,
     graphPad: m.graphPad * zoom,
+    lineStep: m.lineStep * zoom,
+    openRows: m.openRows,
   };
 }
 
@@ -69,5 +143,7 @@ export function unscaleMetrics(m: Metrics, zoom: number): Metrics {
     stationR: m.stationR / zoom,
     cornerR: m.cornerR / zoom,
     graphPad: m.graphPad / zoom,
+    lineStep: m.lineStep / zoom,
+    openRows: m.openRows,
   };
 }

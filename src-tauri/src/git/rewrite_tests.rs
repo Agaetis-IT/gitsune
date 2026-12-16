@@ -197,7 +197,7 @@ fn cherry_picks_a_commit_and_can_take_it_back() {
 }
 
 #[test]
-fn a_cherry_pick_that_conflicts_is_cancelled_and_leaves_nothing_behind() {
+fn a_cherry_pick_that_conflicts_stays_in_progress_to_be_resolved() {
     let tmp = repo_with(&[("a.txt", "one\n")]);
     let dir = tmp.path();
     git(dir, &["switch", "-q", "-c", "side"]);
@@ -207,8 +207,48 @@ fn a_cherry_pick_that_conflicts_is_cancelled_and_leaves_nothing_behind() {
     let stores = RepoStores::default();
     let before = text(dir, &["rev-parse", "HEAD"]);
 
-    let error = cherry_pick(&ctx(&tmp, &stores), &side).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Conflict, "{}", error.message);
+    let result = cherry_pick(&ctx(&tmp, &stores), &side).unwrap();
+    assert!(result.conflicts);
+    assert_eq!(result.before, before);
+    assert_eq!(result.after, before, "HEAD has not moved");
+    assert_eq!(result.status.conflicted.len(), 1);
+    assert!(dir.join(".git/CHERRY_PICK_HEAD").exists());
+}
+
+#[test]
+fn a_conflicting_cherry_pick_can_be_resolved_and_continued() {
+    let tmp = repo_with(&[("a.txt", "one\n")]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "side"]);
+    let side = commit_file(dir, "a.txt", "side version\n", "side edits a");
+    git(dir, &["switch", "-q", "main"]);
+    commit_file(dir, "a.txt", "main version\n", "main edits a");
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+
+    cherry_pick(&ctx, &side).unwrap();
+    super::merge::resolve_file(&ctx, "a.txt", "resolved\n").unwrap();
+    let status = super::merge::continue_operation(&ctx).unwrap();
+    assert!(status.operation.is_none());
+    assert_eq!(text(dir, &["log", "-1", "--format=%s"]), "side edits a");
+    assert_eq!(read(dir, "a.txt"), "resolved\n");
+    assert!(!dir.join(".git/CHERRY_PICK_HEAD").exists());
+}
+
+#[test]
+fn a_conflicting_cherry_pick_can_be_aborted() {
+    let tmp = repo_with(&[("a.txt", "one\n")]);
+    let dir = tmp.path();
+    git(dir, &["switch", "-q", "-c", "side"]);
+    let side = commit_file(dir, "a.txt", "side version\n", "side edits a");
+    git(dir, &["switch", "-q", "main"]);
+    commit_file(dir, "a.txt", "main version\n", "main edits a");
+    let stores = RepoStores::default();
+    let ctx = ctx(&tmp, &stores);
+    let before = text(dir, &["rev-parse", "HEAD"]);
+
+    cherry_pick(&ctx, &side).unwrap();
+    super::merge::abort_operation(&ctx).unwrap();
     assert_eq!(text(dir, &["rev-parse", "HEAD"]), before);
     assert!(!dir.join(".git/CHERRY_PICK_HEAD").exists());
     assert_eq!(read(dir, "a.txt"), "main version\n");
@@ -270,7 +310,7 @@ fn reverts_a_commit_and_can_take_it_back() {
 }
 
 #[test]
-fn a_revert_that_conflicts_is_cancelled() {
+fn a_revert_that_conflicts_stays_in_progress_to_be_resolved() {
     let tmp = repo_with(&[("a.txt", "one\n")]);
     let dir = tmp.path();
     let first = commit_file(dir, "a.txt", "two\n", "two");
@@ -278,10 +318,10 @@ fn a_revert_that_conflicts_is_cancelled() {
     let stores = RepoStores::default();
     let head = text(dir, &["rev-parse", "HEAD"]);
 
-    let error = revert_commit(&ctx(&tmp, &stores), &first).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Conflict, "{}", error.message);
+    let result = revert_commit(&ctx(&tmp, &stores), &first).unwrap();
+    assert!(result.conflicts);
     assert_eq!(text(dir, &["rev-parse", "HEAD"]), head);
-    assert!(!dir.join(".git/REVERT_HEAD").exists());
+    assert!(dir.join(".git/REVERT_HEAD").exists());
 }
 
 #[test]

@@ -73,7 +73,9 @@ jobs:
 
   e2e:
     name: End-to-end (interface on the demo data)
-    runs-on: ubuntu-latest
+    # Pinned: on ubuntu-latest (26.04) the Microsoft apt source answers 403, and
+    # `playwright install --with-deps` fails on its `apt-get update`.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

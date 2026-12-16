@@ -120,3 +120,27 @@ describe("laneAt", () => {
     expect(laneAt(colX(0, m) + 8, rowCenterY(10, m), lanes, m)).toBeNull();
   });
 });
+
+describe("opened rows", () => {
+  const m = { ...METRICS.compact, openRows: new Map([[1, 3]]) }; // row 1 holds 3 labels
+
+  it("finds the row under a height, extra lines included", () => {
+    expect(rowAtY(10, 10, m)).toBe(0);
+    expect(rowAtY(28 + 10, 10, m)).toBe(1);
+    expect(rowAtY(28 + 28 + 40, 10, m)).toBe(1);
+    expect(rowAtY(28 + 28 + 44 + 1, 10, m)).toBe(2);
+    expect(rowAtY(-1, 10, m)).toBeNull();
+  });
+
+  it("lists the rows in view with the rows pushed down", () => {
+    expect(visibleRows(0, 100, 10, m)).toEqual({ first: 0, last: 2 });
+  });
+
+  it("makes a connector as long as the opened row it leaves", () => {
+    const edge = { lane: 0, fromCol: 0, toCol: 1, bend: "end" } as Edge;
+    const plain = connectorPath(edge, 14, m);
+    const stretched = connectorPath(edge, 14, m, 28 + 44);
+    expect(plain[plain.length - 1]).toEqual(["L", colX(1, m), 42]);
+    expect(stretched[stretched.length - 1]).toEqual(["L", colX(1, m), 14 + 72]);
+  });
+});

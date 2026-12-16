@@ -1,4 +1,5 @@
 import type { StatusEntry } from "@/lib/api";
+import { buildFileTree } from "@/lib/fileTree";
 
 /** Whether a file goes into the next commit: all of it, some of it (some hunks) or none. */
 export type StageState = "staged" | "partial" | "unstaged";
@@ -69,65 +70,16 @@ export type TreeRow =
     }
   | { kind: "file"; row: FileRow; name: string; depth: number };
 
-interface Node {
-  folders: Map<string, Node>;
-  files: FileRow[];
-}
-
-const node = (): Node => ({ folders: new Map(), files: [] });
-
-function filesBelow(current: Node): FileRow[] {
-  return [...current.files, ...[...current.folders.values()].flatMap(filesBelow)];
-}
-
 /**
  * Lays the files out in folders: folders first, then files, each in path order. A folder that
  * holds nothing but one folder is joined with it (`src/auth`), like editors do.
  */
 export function buildTree(rows: readonly FileRow[], collapsed: ReadonlySet<string>): TreeRow[] {
-  const root = node();
-  for (const row of rows) {
-    const parts = row.path.split("/");
-    let current = root;
-    for (const part of parts.slice(0, -1)) {
-      let next = current.folders.get(part);
-      if (!next) current.folders.set(part, (next = node()));
-      current = next;
-    }
-    current.files.push(row);
-  }
-
-  const out: TreeRow[] = [];
-  const walk = (current: Node, prefix: string, depth: number) => {
-    const names = [...current.folders.keys()].sort(byPath);
-    for (const first of names) {
-      let name = first;
-      let child = current.folders.get(first) as Node;
-      while (child.files.length === 0 && child.folders.size === 1) {
-        const [only] = child.folders.keys();
-        name += `/${only}`;
-        child = child.folders.get(only) as Node;
-      }
-      const path = prefix + name;
-      const files = filesBelow(child);
-      const isCollapsed = collapsed.has(path);
-      out.push({
-        kind: "folder",
-        path,
-        name,
-        depth,
-        collapsed: isCollapsed,
-        files,
-        stage: stageOf(files),
-      });
-      if (!isCollapsed) walk(child, `${path}/`, depth + 1);
-    }
-    for (const row of [...current.files].sort((a, b) => byPath(a.path, b.path))) {
-      out.push({ kind: "file", row, name: row.path.slice(row.path.lastIndexOf("/") + 1), depth });
-    }
-  };
-  walk(root, "", 0);
-  return out;
+  return buildFileTree(rows, collapsed).map((row) =>
+    row.kind === "folder"
+      ? { ...row, stage: stageOf(row.files) }
+      : { kind: "file", row: row.item, name: row.name, depth: row.depth },
+  );
 }
 
 /** Paths of every folder (joined chains included), to collapse them all at once. */

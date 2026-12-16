@@ -1,4 +1,4 @@
-import { type ResetMode, type StashEntry } from "@/lib/api";
+import { type CommitOpResult, type ResetMode, type StashEntry } from "@/lib/api";
 import type { CommitTarget, RepoTab } from "./types";
 import type { WorkspaceContext } from "./context";
 
@@ -93,10 +93,28 @@ export function createStashAndReset(ctx: WorkspaceContext) {
     }
   }
 
-  /** Copies a commit onto the current branch (a conflict cancels it and changes nothing). */
+  /** A cherry-pick or a revert that stopped on conflicts is left in progress, like a merge. */
+  function stoppedOnConflicts(
+    tab: RepoTab,
+    verb: string,
+    commit: CommitTarget,
+    result: CommitOpResult,
+  ): boolean {
+    if (!result.conflicts) return false;
+    ws.applyStatus(tab, result.status, true);
+    ws.notify(
+      "error",
+      `${verb} ${commit.label} stopped on conflicts: resolve them, then continue (or abort).`,
+    );
+    ws.openResolver(tab);
+    return true;
+  }
+
+  /** Copies a commit onto the current branch (conflicts are left to resolve). */
   async function cherryPick(tab: RepoTab, commit: CommitTarget): Promise<void> {
     const result = await ws.write(tab, () => backend.cherryPick(tab.id, commit.id));
     if (!result) return ws.reportInline(tab);
+    if (stoppedOnConflicts(tab, "Cherry-picking", commit, result)) return;
     ws.applyStatus(tab, result.status, true);
     ws.notify("info", `Cherry-picked ${commit.label}.`, {
       label: "Undo",
@@ -104,10 +122,11 @@ export function createStashAndReset(ctx: WorkspaceContext) {
     });
   }
 
-  /** Adds a commit that undoes another one. */
+  /** Adds a commit that undoes another one (conflicts are left to resolve). */
   async function revert(tab: RepoTab, commit: CommitTarget): Promise<void> {
     const result = await ws.write(tab, () => backend.revert(tab.id, commit.id));
     if (!result) return ws.reportInline(tab);
+    if (stoppedOnConflicts(tab, "Reverting", commit, result)) return;
     ws.applyStatus(tab, result.status, true);
     ws.notify("info", `Reverted ${commit.label}.`, {
       label: "Undo",
